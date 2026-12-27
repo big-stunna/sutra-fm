@@ -100,6 +100,20 @@ export type Language = keyof typeof LANGUAGES;
 
 export async function translate(text: string, language: Language): Promise<string> {
   if (language === 'English') return text;
+  const dialogue = parseDialogueLines(text);
+  if (dialogue) {
+    const out: string[] = [];
+    for (const turn of dialogue) {
+      const prefix = turn.speaker === 0 ? 'Host A' : 'Host B';
+      const translated = await translateSingle(turn.text, language);
+      out.push(`${prefix}: ${translated}`);
+    }
+    return out.join('\n');
+  }
+  return translateSingle(text, language);
+}
+
+async function translateSingle(text: string, language: Language): Promise<string> {
   const parts: string[] = [];
   for (const input of chunkText(text, 950)) {
     const data = await call(
@@ -123,8 +137,44 @@ const V4_SPEAKERS: Partial<Record<Language, string>> = {
   Hinglish: 'ishita_hi_ads',
 };
 
-/** Returns base64 MP3 for up to 2500 characters. */
-export async function speak(text: string, language: Language): Promise<string> {
+const V4_SECOND_SPEAKER = 'shubh_enhi_ads';
+
+export interface DialogueLine {
+  speaker: 0 | 1;
+  text: string;
+}
+
+const HOST_A_RE = /^(?:Host\s*A|Speaker\s*1)\s*:\s*/i;
+const HOST_B_RE = /^(?:Host\s*B|Speaker\s*2)\s*:\s*/i;
+
+/** Parses alternating "Host A:" / "Host B:" lines; returns null if not a two-host script. */
+export function parseDialogueLines(text: string): DialogueLine[] | null {
+  const rawLines = text
+    .split(/\r?\n+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (rawLines.length < 2) return null;
+
+  let taggedCount = 0;
+  const parsed: DialogueLine[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if (HOST_A_RE.test(line)) {
+      taggedCount++;
+      const clean = line.replace(HOST_A_RE, '').trim();
+      if (clean) parsed.push({ speaker: 0, text: clean });
+    } else if (HOST_B_RE.test(line)) {
+      taggedCount++;
+      const clean = line.replace(HOST_B_RE, '').trim();
+      if (clean) parsed.push({ speaker: 1, text: clean });
+    } else {
+      parsed.push({ speaker: (i % 2) as 0 | 1, text: line });
+    }
+  }
+  return taggedCount >= 2 && parsed.length >= 2 ? parsed : null;
+}
+
+async function synthesizeSingle(text: string, language: Language, speakerSlot: 0 | 1 = 0): Promise<string> {
   const request = (model: string, speaker: string) =>
     call(
       '/text-to-speech',
@@ -137,7 +187,7 @@ export async function speak(text: string, language: Language): Promise<string> {
         speech_sample_rate: 22050,
       }),
     );
-  const v4 = V4_SPEAKERS[language];
+  const v4 = speakerSlot === 1 && V4_SPEAKERS[language] ? V4_SECOND_SPEAKER : V4_SPEAKERS[language];
   // ponytail: no confirmed v4-flash persona for Gujarati/Tamil, so those use v3.
   let data: any;
   try {
@@ -149,6 +199,22 @@ export async function speak(text: string, language: Language): Promise<string> {
   const audio = data?.audios?.[0];
   if (!audio) throw new ApiError(502, 'Sarvam returned no audio.');
   return audio;
+}
+
+/** Returns base64 MP3 for up to 2500 characters. Alternates speakers for two-host scripts. */
+export async function speak(text: string, language: Language): Promise<string> {
+  const dialogue = parseDialogueLines(text);
+  if (!dialogue) {
+    return synthesizeSingle(text, language, 0);
+  }
+  const buffers: Buffer[] = [];
+  for (const turn of dialogue) {
+    for (const part of chunkText(turn.text, 2400)) {
+      const b64 = await synthesizeSingle(part, language, turn.speaker);
+      buffers.push(Buffer.from(b64, 'base64'));
+    }
+  }
+  return Buffer.concat(buffers).toString('base64');
 }
 
 export async function startParse(file: Uint8Array, filename: string, language: Language): Promise<string> {

@@ -77,10 +77,37 @@ function placeholderTone(): Blob {
   return new Blob([view.buffer], { type: 'audio/wav' });
 }
 
+/** Splits text into <=1500-char chunks, keeping Host A/B dialogue lines intact. */
+function chunkForSpeak(text: string): string[] {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length > 1 && lines.some((l) => /^(?:Host\s*[AB]|Speaker\s*[12])\s*:/i.test(l))) {
+    const chunks: string[] = [];
+    let current = '';
+    for (const line of lines) {
+      if (line.length > 1500) {
+        if (current) {
+          chunks.push(current);
+          current = '';
+        }
+        const sub = line.match(/[\s\S]{1,1500}(?:\s|$)|[\s\S]{1,1500}/g) ?? [];
+        chunks.push(...sub);
+      } else if (current && current.length + line.length + 1 > 1500) {
+        chunks.push(current);
+        current = line;
+      } else {
+        current = current ? `${current}\n${line}` : line;
+      }
+    }
+    if (current) chunks.push(current);
+    return chunks;
+  }
+  return text.match(/[\s\S]{1,1500}(?:\s|$)|[\s\S]{1,1500}/g) ?? [];
+}
+
 export async function synthesize(text: string, language: SupportedLanguage, signal?: AbortSignal): Promise<Blob> {
   const parts: BlobPart[] = [];
   // Small pieces keep each response under serverless size limits.
-  const pieces = text.match(/[\s\S]{1,1500}(?:\s|$)|[\s\S]{1,1500}/g) ?? [];
+  const pieces = chunkForSpeak(text);
   for (const piece of pieces) {
     const { audio } = await post<{ audio: string | null }>('speak', { text: piece, language }, signal);
     if (!audio) return placeholderTone();

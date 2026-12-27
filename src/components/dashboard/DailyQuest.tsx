@@ -1,6 +1,5 @@
-import { useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { BookmarkCheck, Check, Headphones, Lightbulb } from 'lucide-react';
+import { motion } from 'framer-motion';
+import { ArrowRight, BookmarkCheck, Check, Headphones, Lightbulb } from 'lucide-react';
 import { DAILY_QUESTS, DAILY_QUEST_BONUS_XP } from '../../data/learningUniverse';
 import { useLearning } from '../../context/LearningContext';
 
@@ -10,19 +9,14 @@ const QUEST_ICONS = {
   'quest-revisit': BookmarkCheck,
 };
 
-export function DailyQuest() {
-  const { state, completeQuestManually } = useLearning();
-  const [recentFloat, setRecentFloat] = useState<{ id: string; xp: number } | null>(null);
+interface DailyQuestProps {
+  onStartQuest?: (questId: 'quest-listen' | 'quest-quiz' | 'quest-revisit') => void;
+}
 
+export function DailyQuest({ onStartQuest }: DailyQuestProps) {
+  const { state } = useLearning();
   const completedCount = state.completedQuestIds.length;
   const allComplete = completedCount === DAILY_QUESTS.length;
-
-  const handleToggle = (questId: 'quest-listen' | 'quest-quiz' | 'quest-revisit', xp: number) => {
-    if (state.completedQuestIds.includes(questId)) return;
-    setRecentFloat({ id: questId, xp });
-    completeQuestManually(questId);
-    window.setTimeout(() => setRecentFloat(null), 1100);
-  };
 
   return (
     <section
@@ -61,32 +55,17 @@ export function DailyQuest() {
           const done = state.completedQuestIds.includes(quest.id);
 
           return (
-            <motion.button
+            <button
               key={quest.id}
               type="button"
-              onClick={() => handleToggle(quest.id, quest.xpReward)}
-              whileHover={done ? undefined : { y: -2 }}
-              whileTap={done ? undefined : { scale: 0.99 }}
+              disabled={done || !onStartQuest}
+              onClick={() => !done && onStartQuest?.(quest.id)}
               className={`relative text-left p-5 rounded-2xl border transition-colors flex flex-col justify-between min-h-[148px] ${
                 done
                   ? 'bg-[var(--bg-surface-secondary)] border-[var(--accent-success)]/45 cursor-default'
                   : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] hover:border-[var(--accent-primary)] cursor-pointer'
               }`}
             >
-              <AnimatePresence>
-                {recentFloat?.id === quest.id && (
-                  <motion.span
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: -22 }}
-                    exit={{ opacity: 0, y: -38 }}
-                    transition={{ duration: 0.85 }}
-                    className="absolute right-4 top-3 font-mono font-tabular text-xs font-semibold text-[var(--accent-success)] pointer-events-none"
-                  >
-                    +{recentFloat.xp} XP
-                  </motion.span>
-                )}
-              </AnimatePresence>
-
               <div>
                 <div className="flex items-center justify-between gap-2 mb-3">
                   <span
@@ -120,10 +99,17 @@ export function DailyQuest() {
                 </p>
               </div>
 
-              <p className={`mt-4 text-[11px] font-medium ${done ? 'text-[var(--accent-success)]' : 'text-[var(--accent-primary)]'}`}>
-                {done ? 'Completed today' : 'Tap to check off (demo)'}
+              <p className={`mt-4 text-[11px] font-medium inline-flex items-center gap-1 ${done ? 'text-[var(--accent-success)]' : 'text-[var(--accent-primary)]'}`}>
+                {done ? (
+                  'Completed today'
+                ) : (
+                  <>
+                    <span>{quest.id === 'quest-revisit' ? 'Review ideas or flashcards' : 'Open a lesson'}</span>
+                    <ArrowRight className="w-3 h-3" aria-hidden="true" />
+                  </>
+                )}
               </p>
-            </motion.button>
+            </button>
           );
         })}
       </div>

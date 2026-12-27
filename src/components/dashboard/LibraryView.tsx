@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, Grid, List, Plus } from 'lucide-react';
+import { ArrowRight, Grid, List, Plus, Trash2 } from 'lucide-react';
 import { useLearning } from '../../context/LearningContext';
+import { useToast } from '../../context/ToastContext';
 import type { UniverseExperience } from '../../data/learningUniverse';
 import { ExperienceCover } from './ExperienceCover';
 import { KnowledgeCollection } from './KnowledgeCollection';
@@ -16,10 +17,12 @@ interface LibraryViewProps {
 type LibraryFilter = 'all' | 'uploaded' | 'saved' | 'takeaways';
 
 export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: LibraryViewProps) {
-  const { allExperiences, state } = useLearning();
+  const { allExperiences, state, deleteUploadedExperience } = useLearning();
+  const { showToast } = useToast();
   const [filter, setFilter] = useState<LibraryFilter>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [sortBy, setSortBy] = useState<'recent' | 'title' | 'duration'>('recent');
+  const [pendingDelete, setPendingDelete] = useState<UniverseExperience | null>(null);
 
   const items = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
@@ -31,7 +34,7 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: Li
         (e) =>
           e.title.toLowerCase().includes(q) ||
           e.contentType.toLowerCase().includes(q) ||
-          e.category.toLowerCase().includes(q)
+          e.category.toLowerCase().includes(q),
       );
     }
     if (sortBy === 'title') list.sort((a, b) => a.title.localeCompare(b.title));
@@ -39,19 +42,50 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: Li
     return list;
   }, [allExperiences, filter, globalSearch, sortBy, state.bookmarkedExperienceIds]);
 
+  const confirmDelete = () => {
+    if (!pendingDelete) return;
+    deleteUploadedExperience(pendingDelete.id);
+    showToast(`Deleted “${pendingDelete.title}” along with its audio and notes.`, 'info');
+    setPendingDelete(null);
+  };
+
   return (
     <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-[var(--accent-primary)] mb-1.5">Your collection</p>
           <h1 className="font-editorial text-3xl sm:text-4xl font-semibold text-[var(--text-heading)]">My Library</h1>
-          <p className="mt-1.5 text-sm text-[var(--text-muted)]">Organize uploaded documents, saved audio sessions, and takeaways.</p>
+          <p className="mt-1.5 text-sm text-[var(--text-muted)]">Organize uploaded documents, sample lessons, and saved takeaways.</p>
         </div>
         <Button onClick={onOpenCreate} size="sm">
           <Plus className="w-4 h-4" />
           Upload document
         </Button>
       </div>
+
+      {pendingDelete && (
+        <div
+          role="alertdialog"
+          aria-label="Confirm delete lesson"
+          className="surface-card border-red-500/45 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 soft-elevation"
+        >
+          <p className="text-xs sm:text-sm text-[var(--text-heading)]">
+            Delete <strong>{pendingDelete.title}</strong>, including its cached audio and personal notes?
+          </p>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button variant="secondary" size="sm" onClick={() => setPendingDelete(null)}>
+              Cancel
+            </Button>
+            <button
+              type="button"
+              onClick={confirmDelete}
+              className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-red-600 text-white hover:bg-red-700 cursor-pointer"
+            >
+              Delete lesson
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 p-1 surface-card rounded-xl w-fit">
@@ -102,29 +136,62 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: Li
       {filter === 'takeaways' ? (
         <KnowledgeCollection onRevisit={onOpenExperience} />
       ) : items.length === 0 ? (
-        <div className="surface-card rounded-2xl p-12 text-center">
-          <p className="font-editorial text-xl text-[var(--text-heading)]">Nothing here yet</p>
-          <Button onClick={onOpenCreate} size="sm" className="mt-5">Create Experience</Button>
+        <div className="surface-card rounded-2xl p-12 text-center space-y-3">
+          <p className="font-editorial text-xl text-[var(--text-heading)]">
+            {filter === 'uploaded'
+              ? 'No uploaded lessons yet'
+              : filter === 'saved'
+                ? 'No bookmarked lessons yet'
+                : 'Nothing matches your search'}
+          </p>
+          <p className="text-xs text-[var(--text-muted)]">
+            {filter === 'uploaded'
+              ? 'Upload a PDF, DOCX, PPTX, TXT or MD file to create your first lesson.'
+              : 'Bookmark any sample or uploaded lesson to keep it handy here.'}
+          </p>
+          <Button onClick={onOpenCreate} size="sm" className="mt-2">Create Experience</Button>
         </div>
       ) : viewMode === 'grid' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {items.map((exp) => {
-            const pct = state.records[exp.id]?.progress ?? exp.initialProgress;
+            const pct = state.records[exp.id]?.progress ?? 0;
+            const isUploaded = exp.id.startsWith('up-');
             return (
               <article key={exp.id} className="surface-card hover:border-[var(--border-strong)] rounded-2xl p-5 flex flex-col justify-between soft-elevation">
                 <button type="button" onClick={() => onOpenExperience(exp)} className="w-full text-left cursor-pointer group">
                   <ExperienceCover experience={exp} className="w-full h-32 rounded-xl mb-4" />
-                  <p className="text-[11px] text-[var(--text-muted)] mb-1">
-                    <span className="text-[var(--accent-primary)] font-medium">{exp.contentType}</span> · {exp.language} · <span className="font-mono font-tabular">{exp.durationLabel}</span>
-                  </p>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-muted)] mb-1">
+                    {!isUploaded && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--border-strong)] text-[10px] font-semibold text-[var(--text-heading)]">
+                        Sample
+                      </span>
+                    )}
+                    <span className="text-[var(--accent-primary)] font-medium">{exp.contentType}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{exp.language}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono font-tabular">{exp.durationLabel}</span>
+                  </div>
                   <h3 className="font-editorial text-lg font-semibold text-[var(--text-heading)] group-hover:text-[var(--accent-primary)] transition-colors line-clamp-2">{exp.title}</h3>
                 </button>
                 <div className="mt-4 pt-3 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs">
                   <span className="font-mono font-tabular text-[var(--text-muted)]">{pct}% complete</span>
-                  <button type="button" onClick={() => onOpenExperience(exp)} className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] cursor-pointer">
-                    Open
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-3">
+                    {isUploaded && (
+                      <button
+                        type="button"
+                        onClick={() => setPendingDelete(exp)}
+                        aria-label={`Delete ${exp.title}`}
+                        className="text-[var(--text-muted)] hover:text-red-500 p-1 rounded cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button type="button" onClick={() => onOpenExperience(exp)} className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] cursor-pointer">
+                      Open
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </article>
             );
@@ -133,20 +200,38 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: Li
       ) : (
         <div className="surface-card rounded-2xl divide-y divide-[var(--border-hairline)] soft-elevation">
           {items.map((exp) => {
-            const pct = state.records[exp.id]?.progress ?? exp.initialProgress;
+            const pct = state.records[exp.id]?.progress ?? 0;
+            const isUploaded = exp.id.startsWith('up-');
             return (
               <div key={exp.id} className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-[var(--bg-surface-secondary)]/55 transition-colors">
                 <div className="flex items-center gap-4 min-w-0">
                   <ExperienceCover experience={exp} className="w-14 h-14 rounded-xl shrink-0" />
                   <div className="min-w-0">
-                    <h3 className="font-editorial text-base font-semibold text-[var(--text-heading)] truncate">{exp.title}</h3>
+                    <div className="flex items-center gap-2">
+                      {!isUploaded && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--border-strong)] text-[10px] font-semibold text-[var(--text-heading)] shrink-0">
+                          Sample
+                        </span>
+                      )}
+                      <h3 className="font-editorial text-base font-semibold text-[var(--text-heading)] truncate">{exp.title}</h3>
+                    </div>
                     <p className="text-xs text-[var(--text-muted)] mt-0.5">
                       {exp.contentType} · {exp.category} · {exp.language} · <span className="font-mono font-tabular">{exp.durationLabel}</span>
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-5 shrink-0">
+                <div className="flex items-center gap-4 shrink-0">
                   <span className="font-mono font-tabular text-xs font-medium text-[var(--text-heading)]">{pct}%</span>
+                  {isUploaded && (
+                    <button
+                      type="button"
+                      onClick={() => setPendingDelete(exp)}
+                      aria-label={`Delete ${exp.title}`}
+                      className="text-[var(--text-muted)] hover:text-red-500 p-1 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                   <button type="button" onClick={() => onOpenExperience(exp)} className="text-xs font-semibold text-[var(--accent-primary)] cursor-pointer whitespace-nowrap">
                     Open session
                   </button>

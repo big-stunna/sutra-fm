@@ -6,19 +6,33 @@ import {
   DAILY_QUEST_BONUS_XP,
   LEVELS,
   UNIVERSE_EXPERIENCES,
-  WEEKLY_ACTIVITY_TEMPLATE,
-  type KnowledgeCategory,
   type LevelDefinition,
   type UniverseExperience,
 } from '../data/learningUniverse';
+import { clearAllAudio, deleteAudioForExperience } from '../lib/audioStore';
+import { reviewFlashcard, type FlashcardProgress } from '../lib/flashcards';
+import { selectUserLessons } from '../lib/knowledgeMap';
+import {
+  computeLevelInfo,
+  computeLongestStreak,
+  computeStreak,
+  computeUnlockedAchievements,
+  getWeeklySeries,
+  statMinutes,
+  toLocalDateKey,
+  type DailyActivityStat,
+  type ProgressRecord,
+  type WeeklyDayPoint,
+} from '../lib/progress';
 
-export interface ExperienceRecord {
-  progress: number;
-  completed: boolean;
-  listenedXpAwarded: boolean;
-  quizCompleted: boolean;
-  quizScore: number;
-  quizXpAwarded: boolean;
+export type ExperienceRecord = ProgressRecord;
+
+export interface LessonNote {
+  id: string;
+  text: string;
+  createdAt: string;
+  updatedAt?: string;
+  timestampSeconds?: number;
 }
 
 export interface ActivityEntry {
@@ -38,70 +52,56 @@ export interface CelebrationEvent {
 
 interface PersistedLearningState {
   xp: number;
-  streakDays: number;
-  longestStreak: number;
-  todayMinutes: number;
   dailyGoalMinutes: number;
-  weeklyMinutes: { day: string; minutes: number }[];
+  dailyStats: Record<string, DailyActivityStat>;
   records: Record<string, ExperienceRecord>;
-  completedQuestIds: string[];
-  questBonusClaimed: boolean;
   savedTakeawayIds: string[];
   rewardedTakeawayIds: string[];
   bookmarkedExperienceIds: string[];
   languagesExplored: SupportedLanguage[];
   unlockedAchievementIds: string[];
   uploadedItems: UniverseExperience[];
+  notesByExperience: Record<string, LessonNote[]>;
+  flashcards: Record<string, FlashcardProgress>;
   activityLog: ActivityEntry[];
 }
 
-const STORAGE_KEY = 'sutra_fm_learning_universe_v2';
+export interface LearningViewState extends PersistedLearningState {
+  streakDays: number;
+  longestStreak: number;
+  todayMinutes: number;
+  weeklyMinutes: WeeklyDayPoint[];
+  completedQuestIds: string[];
+  questBonusClaimed: boolean;
+}
+
+const STORAGE_KEY = 'sutra_fm_learning_universe_v3';
+
+function emptyDayStat(): DailyActivityStat {
+  return {
+    seconds: 0,
+    episodes: 0,
+    quizzes: 0,
+    questIds: [],
+    questBonusClaimed: false,
+  };
+}
 
 function buildInitialState(): PersistedLearningState {
-  const initialRecords: Record<string, ExperienceRecord> = {};
-  const initialSavedTakeaways: string[] = [];
-  const initialBookmarked: string[] = [];
-
-  for (const exp of UNIVERSE_EXPERIENCES) {
-    const done = exp.initialProgress >= 100;
-    initialRecords[exp.id] = {
-      progress: exp.initialProgress,
-      completed: done,
-      listenedXpAwarded: done,
-      quizCompleted: exp.id === 'deep-work' || exp.id === 'atomic-habits',
-      quizScore: exp.id === 'deep-work' ? 3 : exp.id === 'atomic-habits' ? 2 : 0,
-      quizXpAwarded: exp.id === 'deep-work' || exp.id === 'atomic-habits',
-    };
-    if (exp.isBookmarkedInitially) {
-      initialBookmarked.push(exp.id);
-    }
-    for (const tk of exp.takeaways) {
-      initialSavedTakeaways.push(tk.id);
-    }
-  }
-
   return {
-    xp: 265,
-    streakDays: 7,
-    longestStreak: 12,
-    todayMinutes: 18,
+    xp: 0,
     dailyGoalMinutes: 30,
-    weeklyMinutes: WEEKLY_ACTIVITY_TEMPLATE,
-    records: initialRecords,
-    completedQuestIds: [],
-    questBonusClaimed: false,
-    savedTakeawayIds: initialSavedTakeaways.slice(0, 5),
-    rewardedTakeawayIds: initialSavedTakeaways.slice(0, 5),
-    bookmarkedExperienceIds: initialBookmarked,
-    languagesExplored: ['English', 'Hindi'],
-    unlockedAchievementIds: ['first-listen', 'seven-day-streak', 'quiz-champion'],
+    dailyStats: {},
+    records: {},
+    savedTakeawayIds: [],
+    rewardedTakeawayIds: [],
+    bookmarkedExperienceIds: [],
+    languagesExplored: [],
+    unlockedAchievementIds: [],
     uploadedItems: [],
-    activityLog: [
-      { id: 'act-1', label: 'Finished “The Art of Deep Work”', xp: 20, timestamp: 'Yesterday' },
-      { id: 'act-2', label: 'Completed 3/3 quiz on “The Art of Deep Work”', xp: 15, timestamp: 'Yesterday' },
-      { id: 'act-3', label: 'Saved takeaway from “Consensus in Distributed Systems”', xp: 5, timestamp: '2 days ago' },
-      { id: 'act-4', label: 'Completed Hindi session “Systems Over Sudden Resolutions”', xp: 20, timestamp: '2 days ago' },
-    ],
+    notesByExperience: {},
+    flashcards: {},
+    activityLog: [],
   };
 }
 
@@ -114,71 +114,70 @@ function loadState(): PersistedLearningState {
     return {
       ...fallback,
       ...parsed,
-      records: { ...fallback.records, ...(parsed.records ?? {}) },
-      weeklyMinutes:
-        Array.isArray(parsed.weeklyMinutes) && parsed.weeklyMinutes.length === 7
-          ? parsed.weeklyMinutes
-          : fallback.weeklyMinutes,
+      dailyStats: parsed.dailyStats && typeof parsed.dailyStats === 'object' ? parsed.dailyStats : {},
+      records: parsed.records && typeof parsed.records === 'object' ? parsed.records : {},
+      savedTakeawayIds: Array.isArray(parsed.savedTakeawayIds) ? parsed.savedTakeawayIds : [],
+      rewardedTakeawayIds: Array.isArray(parsed.rewardedTakeawayIds) ? parsed.rewardedTakeawayIds : [],
+      bookmarkedExperienceIds: Array.isArray(parsed.bookmarkedExperienceIds) ? parsed.bookmarkedExperienceIds : [],
+      languagesExplored: Array.isArray(parsed.languagesExplored) ? parsed.languagesExplored : [],
+      unlockedAchievementIds: Array.isArray(parsed.unlockedAchievementIds) ? parsed.unlockedAchievementIds : [],
+      uploadedItems: Array.isArray(parsed.uploadedItems) ? parsed.uploadedItems : [],
+      notesByExperience:
+        parsed.notesByExperience && typeof parsed.notesByExperience === 'object' ? parsed.notesByExperience : {},
+      flashcards: parsed.flashcards && typeof parsed.flashcards === 'object' ? parsed.flashcards : {},
+      activityLog: Array.isArray(parsed.activityLog) ? parsed.activityLog : [],
     };
   } catch {
     return buildInitialState();
   }
 }
 
-export function getLevelInfo(xp: number): {
-  current: LevelDefinition;
-  next: LevelDefinition | null;
-  progressPercent: number;
-} {
-  let current = LEVELS[0];
-  for (const lvl of LEVELS) {
-    if (xp >= lvl.minXp) current = lvl;
-  }
-  const idx = LEVELS.findIndex((l) => l.level === current.level);
-  const next = idx >= 0 && idx < LEVELS.length - 1 ? LEVELS[idx + 1] : null;
-  if (!next) {
-    return { current, next: null, progressPercent: 100 };
-  }
-  const span = Math.max(1, next.minXp - current.minXp);
-  const progressPercent = Math.min(100, Math.max(0, Math.round(((xp - current.minXp) / span) * 100)));
-  return { current, next, progressPercent };
+export function getLevelInfo(xp: number) {
+  return computeLevelInfo(xp, LEVELS);
 }
 
 interface LearningContextValue {
-  state: PersistedLearningState;
+  state: LearningViewState;
   allExperiences: UniverseExperience[];
+  userExperiences: UniverseExperience[];
   celebration: CelebrationEvent | null;
   dismissCelebration: () => void;
   levelInfo: { current: LevelDefinition; next: LevelDefinition | null; progressPercent: number };
   weeklyTotalMinutes: number;
   completedCount: number;
   markLanguageExplored: (lang: SupportedLanguage) => void;
+  recordListeningSeconds: (seconds: number) => void;
   updateExperienceProgress: (experienceId: string, progress: number) => void;
   completeExperience: (experienceId: string) => void;
   completeQuiz: (experienceId: string, score: number) => void;
   toggleSaveTakeaway: (takeawayId: string, label: string) => void;
   toggleBookmarkExperience: (experienceId: string) => void;
   markIdeaRevisited: (label: string) => void;
-  completeQuestManually: (questId: 'quest-listen' | 'quest-quiz' | 'quest-revisit') => void;
   addExperience: (experience: UniverseExperience) => void;
+  deleteUploadedExperience: (experienceId: string) => void;
   setTranscript: (experienceId: string, language: SupportedLanguage, text: string) => void;
+  addNote: (experienceId: string, text: string, timestampSeconds?: number) => void;
+  updateNote: (experienceId: string, noteId: string, text: string) => void;
+  deleteNote: (experienceId: string, noteId: string) => void;
+  reviewCard: (cardId: string, remembered: boolean) => void;
   unlockPublishedAchievement: (title: string) => void;
+  deleteAllMyData: () => void;
   resetDemoProgress: () => void;
 }
 
 const LearningContext = createContext<LearningContextValue | null>(null);
 
 export function LearningProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<PersistedLearningState>(loadState);
+  const [persisted, setPersisted] = useState<PersistedLearningState>(loadState);
   const [celebration, setCelebration] = useState<CelebrationEvent | null>(null);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
     } catch {
       // ignore storage limits
     }
-  }, [state]);
+  }, [persisted]);
 
   const queueCelebration = useCallback((event: CelebrationEvent) => {
     setCelebration(event);
@@ -189,54 +188,55 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const allExperiences = useMemo(
-    () => [...state.uploadedItems, ...UNIVERSE_EXPERIENCES],
-    [state.uploadedItems]
+    () => [...persisted.uploadedItems, ...UNIVERSE_EXPERIENCES],
+    [persisted.uploadedItems],
   );
 
-  // Evaluate newly unlocked achievements cleanly
-  const checkAchievements = useCallback(
-    (next: PersistedLearningState): { ids: string[]; newlyUnlocked: string[] } => {
-      const completedTotal = Object.values(next.records).filter((r) => r.completed).length;
-      const hasPerfectQuiz = Object.values(next.records).some((r) => r.quizCompleted && r.quizScore === 3);
-      const nextSet = new Set(next.unlockedAchievementIds);
-      const newlyUnlocked: string[] = [];
+  const userExperiences = useMemo(
+    () =>
+      selectUserLessons(
+        allExperiences,
+        persisted.records,
+        persisted.bookmarkedExperienceIds,
+        persisted.savedTakeawayIds,
+      ),
+    [allExperiences, persisted.records, persisted.bookmarkedExperienceIds, persisted.savedTakeawayIds],
+  );
 
-      const unlock = (id: string) => {
-        if (!nextSet.has(id)) {
-          nextSet.add(id);
-          newlyUnlocked.push(id);
-        }
-      };
-
-      if (completedTotal >= 1) unlock('first-listen');
-      if (completedTotal >= 5) unlock('curious-mind');
-      if (completedTotal >= 10) unlock('knowledge-seeker');
-      if (next.streakDays >= 7) unlock('seven-day-streak');
-      if (hasPerfectQuiz) unlock('quiz-champion');
-      if (next.languagesExplored.length >= 3) unlock('multilingual-explorer');
-      const weeklyMins = next.weeklyMinutes.reduce((s, d) => s + d.minutes, 0);
-      if (weeklyMins >= next.dailyGoalMinutes * 7) unlock('weekly-goal-achieved');
-      const completedPaper = UNIVERSE_EXPERIENCES.some(
-        (exp) => exp.contentType === 'Research Paper' && next.records[exp.id]?.completed
-      );
-      if (completedPaper) unlock('first-research-paper');
-
-      return { ids: Array.from(nextSet), newlyUnlocked };
+  const evaluateAchievements = useCallback(
+    (draft: PersistedLearningState, allItems: UniverseExperience[]) => {
+      const todayKey = toLocalDateKey();
+      const streakDays = computeStreak(draft.dailyStats, todayKey);
+      const weeklyTotalMinutes = getWeeklySeries(draft.dailyStats, todayKey).reduce((s, d) => s + d.minutes, 0);
+      return computeUnlockedAchievements({
+        existingUnlockedIds: draft.unlockedAchievementIds,
+        records: draft.records,
+        allExperiences: allItems,
+        streakDays,
+        weeklyTotalMinutes,
+        dailyGoalMinutes: draft.dailyGoalMinutes,
+        languagesExplored: draft.languagesExplored,
+      });
     },
-    []
+    [],
   );
 
   const awardQuestIfNew = useCallback(
     (
       draft: PersistedLearningState,
-      questId: 'quest-listen' | 'quest-quiz' | 'quest-revisit'
+      questId: 'quest-listen' | 'quest-quiz' | 'quest-revisit',
     ): { bonusEarned: number; questXp: number; completedAll: boolean } => {
-      if (draft.completedQuestIds.includes(questId)) {
+      const todayKey = toLocalDateKey();
+      const dayStat = draft.dailyStats[todayKey] ?? emptyDayStat();
+      if (dayStat.questIds.includes(questId)) {
         return { bonusEarned: 0, questXp: 0, completedAll: false };
       }
       const def = DAILY_QUESTS.find((q) => q.id === questId);
       const questXp = def?.xpReward ?? 15;
-      draft.completedQuestIds = [...draft.completedQuestIds, questId];
+      const nextQuestIds = [...dayStat.questIds, questId];
+      let nextBonusClaimed = dayStat.questBonusClaimed;
+      let bonusEarned = 0;
+
       draft.xp += questXp;
       draft.activityLog = [
         {
@@ -248,10 +248,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         ...draft.activityLog,
       ].slice(0, 14);
 
-      const completedAll = DAILY_QUESTS.every((q) => draft.completedQuestIds.includes(q.id));
-      let bonusEarned = 0;
-      if (completedAll && !draft.questBonusClaimed) {
-        draft.questBonusClaimed = true;
+      const completedAll = DAILY_QUESTS.every((q) => nextQuestIds.includes(q.id));
+      if (completedAll && !nextBonusClaimed) {
+        nextBonusClaimed = true;
         bonusEarned = DAILY_QUEST_BONUS_XP;
         draft.xp += bonusEarned;
         draft.activityLog = [
@@ -265,20 +264,29 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         ].slice(0, 14);
       }
 
+      draft.dailyStats = {
+        ...draft.dailyStats,
+        [todayKey]: {
+          ...dayStat,
+          questIds: nextQuestIds,
+          questBonusClaimed: nextBonusClaimed,
+        },
+      };
+
       return { bonusEarned, questXp, completedAll };
     },
-    []
+    [],
   );
 
   const markLanguageExplored = useCallback(
     (lang: SupportedLanguage) => {
-      setState((prev) => {
+      setPersisted((prev) => {
         if (prev.languagesExplored.includes(lang)) return prev;
         const next: PersistedLearningState = {
           ...prev,
           languagesExplored: [...prev.languagesExplored, lang],
         };
-        const ach = checkAchievements(next);
+        const ach = evaluateAchievements(next, [...next.uploadedItems, ...UNIVERSE_EXPERIENCES]);
         next.unlockedAchievementIds = ach.ids;
         if (ach.newlyUnlocked.length > 0) {
           const badge = ACHIEVEMENTS.find((a) => a.id === ach.newlyUnlocked[0]);
@@ -294,11 +302,26 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         return next;
       });
     },
-    [checkAchievements, queueCelebration]
+    [evaluateAchievements, queueCelebration],
   );
 
+  const recordListeningSeconds = useCallback((seconds: number) => {
+    if (seconds <= 0) return;
+    const todayKey = toLocalDateKey();
+    setPersisted((prev) => {
+      const day = prev.dailyStats[todayKey] ?? emptyDayStat();
+      return {
+        ...prev,
+        dailyStats: {
+          ...prev.dailyStats,
+          [todayKey]: { ...day, seconds: day.seconds + Math.round(seconds) },
+        },
+      };
+    });
+  }, []);
+
   const updateExperienceProgress = useCallback((experienceId: string, progress: number) => {
-    setState((prev) => {
+    setPersisted((prev) => {
       const existing = prev.records[experienceId] ?? {
         progress: 0,
         completed: false,
@@ -322,7 +345,8 @@ export function LearningProvider({ children }: { children: ReactNode }) {
   const completeExperience = useCallback(
     (experienceId: string) => {
       const exp = allExperiences.find((item) => item.id === experienceId);
-      setState((prev) => {
+      const todayKey = toLocalDateKey();
+      setPersisted((prev) => {
         const existing = prev.records[experienceId] ?? {
           progress: 0,
           completed: false,
@@ -331,6 +355,8 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           quizScore: 0,
           quizXpAwarded: false,
         };
+        const day = prev.dailyStats[todayKey] ?? emptyDayStat();
+        const creditSeconds = existing.listenedXpAwarded ? 0 : Math.max(60, exp?.durationSeconds ?? 120);
 
         const draft: PersistedLearningState = {
           ...prev,
@@ -343,10 +369,14 @@ export function LearningProvider({ children }: { children: ReactNode }) {
               listenedXpAwarded: true,
             },
           },
-          weeklyMinutes: prev.weeklyMinutes.map((d, i) =>
-            i === 6 ? { ...d, minutes: d.minutes + (existing.listenedXpAwarded ? 0 : 2) } : d
-          ),
-          todayMinutes: prev.todayMinutes + (existing.listenedXpAwarded ? 0 : 2),
+          dailyStats: {
+            ...prev.dailyStats,
+            [todayKey]: {
+              ...day,
+              seconds: day.seconds + creditSeconds,
+              episodes: day.episodes + (existing.listenedXpAwarded ? 0 : 1),
+            },
+          },
         };
 
         let gainedXp = 0;
@@ -367,7 +397,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         const quest = awardQuestIfNew(draft, 'quest-listen');
         gainedXp += quest.questXp + quest.bonusEarned;
 
-        const ach = checkAchievements(draft);
+        const ach = evaluateAchievements(draft, [...draft.uploadedItems, ...UNIVERSE_EXPERIENCES]);
         draft.unlockedAchievementIds = ach.ids;
 
         if (ach.newlyUnlocked.length > 0) {
@@ -392,13 +422,14 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         return draft;
       });
     },
-    [allExperiences, awardQuestIfNew, checkAchievements, queueCelebration]
+    [allExperiences, awardQuestIfNew, evaluateAchievements, queueCelebration],
   );
 
   const completeQuiz = useCallback(
     (experienceId: string, score: number) => {
       const exp = allExperiences.find((item) => item.id === experienceId);
-      setState((prev) => {
+      const todayKey = toLocalDateKey();
+      setPersisted((prev) => {
         const existing = prev.records[experienceId] ?? {
           progress: 0,
           completed: false,
@@ -407,8 +438,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           quizScore: 0,
           quizXpAwarded: false,
         };
-
+        const day = prev.dailyStats[todayKey] ?? emptyDayStat();
         const bestScore = Math.max(existing.quizScore, score);
+
         const draft: PersistedLearningState = {
           ...prev,
           records: {
@@ -418,6 +450,13 @@ export function LearningProvider({ children }: { children: ReactNode }) {
               quizCompleted: true,
               quizScore: bestScore,
               quizXpAwarded: true,
+            },
+          },
+          dailyStats: {
+            ...prev.dailyStats,
+            [todayKey]: {
+              ...day,
+              quizzes: day.quizzes + (existing.quizXpAwarded ? 0 : 1),
             },
           },
         };
@@ -440,7 +479,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         const quest = awardQuestIfNew(draft, 'quest-quiz');
         gainedXp += quest.questXp + quest.bonusEarned;
 
-        const ach = checkAchievements(draft);
+        const ach = evaluateAchievements(draft, [...draft.uploadedItems, ...UNIVERSE_EXPERIENCES]);
         draft.unlockedAchievementIds = ach.ids;
 
         if (ach.newlyUnlocked.length > 0) {
@@ -467,12 +506,12 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         return draft;
       });
     },
-    [allExperiences, awardQuestIfNew, checkAchievements, queueCelebration]
+    [allExperiences, awardQuestIfNew, evaluateAchievements, queueCelebration],
   );
 
   const toggleSaveTakeaway = useCallback(
     (takeawayId: string, label: string) => {
-      setState((prev) => {
+      setPersisted((prev) => {
         const exists = prev.savedTakeawayIds.includes(takeawayId);
         if (exists) {
           return {
@@ -481,9 +520,10 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           };
         }
         const alreadyRewarded = prev.rewardedTakeawayIds.includes(takeawayId);
+        const nextSaved = [takeawayId, ...prev.savedTakeawayIds];
         const draft: PersistedLearningState = {
           ...prev,
-          savedTakeawayIds: [takeawayId, ...prev.savedTakeawayIds],
+          savedTakeawayIds: nextSaved,
           rewardedTakeawayIds: alreadyRewarded
             ? prev.rewardedTakeawayIds
             : [...prev.rewardedTakeawayIds, takeawayId],
@@ -499,6 +539,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             },
             ...draft.activityLog,
           ].slice(0, 14);
+        }
+        if (nextSaved.length >= 3) {
+          awardQuestIfNew(draft, 'quest-revisit');
+        }
+        if (!alreadyRewarded) {
           queueCelebration({
             id: `cel-${Date.now()}`,
             title: 'Added to Ideas worth keeping',
@@ -510,11 +555,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         return draft;
       });
     },
-    [queueCelebration]
+    [awardQuestIfNew, queueCelebration],
   );
 
   const toggleBookmarkExperience = useCallback((experienceId: string) => {
-    setState((prev) => {
+    setPersisted((prev) => {
       const exists = prev.bookmarkedExperienceIds.includes(experienceId);
       return {
         ...prev,
@@ -527,7 +572,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
 
   const markIdeaRevisited = useCallback(
     (label: string) => {
-      setState((prev) => {
+      setPersisted((prev) => {
         const draft: PersistedLearningState = { ...prev };
         const quest = awardQuestIfNew(draft, 'quest-revisit');
         if (quest.questXp > 0) {
@@ -542,34 +587,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         return draft;
       });
     },
-    [awardQuestIfNew, queueCelebration]
-  );
-
-  const completeQuestManually = useCallback(
-    (questId: 'quest-listen' | 'quest-quiz' | 'quest-revisit') => {
-      setState((prev) => {
-        if (prev.completedQuestIds.includes(questId)) return prev;
-        const draft: PersistedLearningState = { ...prev };
-        const result = awardQuestIfNew(draft, questId);
-        if (result.questXp > 0) {
-          queueCelebration({
-            id: `cel-${Date.now()}`,
-            title: result.completedAll ? 'All daily quests finished!' : 'Quest step checked off',
-            subtitle: result.completedAll
-              ? `Earned +${DAILY_QUEST_BONUS_XP} bonus XP for today’s rhythm.`
-              : 'Consistent curiosity keeps your streak strong.',
-            xp: result.questXp + result.bonusEarned,
-            kind: 'quest',
-          });
-        }
-        return draft;
-      });
-    },
-    [awardQuestIfNew, queueCelebration]
+    [awardQuestIfNew, queueCelebration],
   );
 
   const addExperience = useCallback((experience: UniverseExperience) => {
-    setState((prev) => ({
+    setPersisted((prev) => ({
       ...prev,
       uploadedItems: [experience, ...prev.uploadedItems],
       activityLog: [
@@ -579,18 +601,116 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
+  const deleteUploadedExperience = useCallback((experienceId: string) => {
+    void deleteAudioForExperience(experienceId);
+    setPersisted((prev) => {
+      const target = prev.uploadedItems.find((item) => item.id === experienceId);
+      const takeawayIds = new Set((target?.takeaways ?? []).map((t) => t.id));
+      const { [experienceId]: _rec, ...restRecords } = prev.records;
+      const { [experienceId]: _notes, ...restNotes } = prev.notesByExperience;
+      const flashcardPrefix = `fc-${experienceId}-`;
+      const restFlashcards: Record<string, FlashcardProgress> = {};
+      for (const [k, v] of Object.entries(prev.flashcards)) {
+        if (!k.startsWith(flashcardPrefix)) restFlashcards[k] = v;
+      }
+      return {
+        ...prev,
+        uploadedItems: prev.uploadedItems.filter((item) => item.id !== experienceId),
+        records: restRecords,
+        notesByExperience: restNotes,
+        flashcards: restFlashcards,
+        bookmarkedExperienceIds: prev.bookmarkedExperienceIds.filter((id) => id !== experienceId),
+        savedTakeawayIds: prev.savedTakeawayIds.filter((id) => !takeawayIds.has(id)),
+        rewardedTakeawayIds: prev.rewardedTakeawayIds.filter((id) => !takeawayIds.has(id)),
+      };
+    });
+  }, []);
+
   const setTranscript = useCallback((experienceId: string, language: SupportedLanguage, text: string) => {
-    setState((prev) => ({
+    setPersisted((prev) => ({
       ...prev,
       uploadedItems: prev.uploadedItems.map((item) =>
-        item.id === experienceId ? { ...item, transcripts: { ...item.transcripts, [language]: text } } : item
+        item.id === experienceId ? { ...item, transcripts: { ...item.transcripts, [language]: text } } : item,
       ),
     }));
   }, []);
 
+  const addNote = useCallback((experienceId: string, text: string, timestampSeconds?: number) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const note: LessonNote = {
+      id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      text: trimmed,
+      createdAt: new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+      timestampSeconds,
+    };
+    setPersisted((prev) => ({
+      ...prev,
+      notesByExperience: {
+        ...prev.notesByExperience,
+        [experienceId]: [note, ...(prev.notesByExperience[experienceId] ?? [])],
+      },
+    }));
+  }, []);
+
+  const updateNote = useCallback((experienceId: string, noteId: string, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setPersisted((prev) => ({
+      ...prev,
+      notesByExperience: {
+        ...prev.notesByExperience,
+        [experienceId]: (prev.notesByExperience[experienceId] ?? []).map((n) =>
+          n.id === noteId
+            ? {
+                ...n,
+                text: trimmed,
+                updatedAt: new Date().toLocaleString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                }),
+              }
+            : n,
+        ),
+      },
+    }));
+  }, []);
+
+  const deleteNote = useCallback((experienceId: string, noteId: string) => {
+    setPersisted((prev) => ({
+      ...prev,
+      notesByExperience: {
+        ...prev.notesByExperience,
+        [experienceId]: (prev.notesByExperience[experienceId] ?? []).filter((n) => n.id !== noteId),
+      },
+    }));
+  }, []);
+
+  const reviewCard = useCallback(
+    (cardId: string, remembered: boolean) => {
+      setPersisted((prev) => {
+        const nextProgress = reviewFlashcard(prev.flashcards[cardId], remembered);
+        const draft: PersistedLearningState = {
+          ...prev,
+          flashcards: {
+            ...prev.flashcards,
+            [cardId]: nextProgress,
+          },
+        };
+        if (remembered) {
+          awardQuestIfNew(draft, 'quest-revisit');
+        }
+        return draft;
+      });
+    },
+    [awardQuestIfNew],
+  );
+
   const unlockPublishedAchievement = useCallback(
     (title: string) => {
-      setState((prev) => {
+      setPersisted((prev) => {
         const already = prev.unlockedAchievementIds.includes('first-published');
         const next: PersistedLearningState = {
           ...prev,
@@ -620,51 +740,78 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         return next;
       });
     },
-    [queueCelebration]
+    [queueCelebration],
   );
 
-  const resetDemoProgress = useCallback(() => {
+  const deleteAllMyData = useCallback(() => {
     const fresh = buildInitialState();
-    setState(fresh);
+    setPersisted(fresh);
+    void clearAllAudio();
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+      localStorage.removeItem(STORAGE_KEY);
     } catch {
       // ignore
     }
   }, []);
 
-  const levelInfo = useMemo(() => getLevelInfo(state.xp), [state.xp]);
+  const todayKey = toLocalDateKey();
+  const todayStat = persisted.dailyStats[todayKey];
+  const weeklyMinutes = useMemo(() => getWeeklySeries(persisted.dailyStats, todayKey), [persisted.dailyStats, todayKey]);
   const weeklyTotalMinutes = useMemo(
-    () => state.weeklyMinutes.reduce((sum, item) => sum + item.minutes, 0),
-    [state.weeklyMinutes]
+    () => weeklyMinutes.reduce((sum, item) => sum + item.minutes, 0),
+    [weeklyMinutes],
   );
+  const streakDays = useMemo(() => computeStreak(persisted.dailyStats, todayKey), [persisted.dailyStats, todayKey]);
+  const longestStreak = useMemo(() => computeLongestStreak(persisted.dailyStats), [persisted.dailyStats]);
+
+  const viewState: LearningViewState = useMemo(
+    () => ({
+      ...persisted,
+      streakDays,
+      longestStreak,
+      todayMinutes: statMinutes(todayStat),
+      weeklyMinutes,
+      completedQuestIds: todayStat?.questIds ?? [],
+      questBonusClaimed: todayStat?.questBonusClaimed ?? false,
+    }),
+    [persisted, streakDays, longestStreak, todayStat, weeklyMinutes],
+  );
+
+  const levelInfo = useMemo(() => computeLevelInfo(persisted.xp, LEVELS), [persisted.xp]);
   const completedCount = useMemo(
-    () => Object.values(state.records).filter((r) => r.completed).length,
-    [state.records]
+    () => Object.values(persisted.records).filter((r) => r.completed).length,
+    [persisted.records],
   );
 
   return (
     <LearningContext.Provider
       value={{
-        state,
+        state: viewState,
         allExperiences,
+        userExperiences,
         celebration,
         dismissCelebration,
         levelInfo,
         weeklyTotalMinutes,
         completedCount,
         markLanguageExplored,
+        recordListeningSeconds,
         updateExperienceProgress,
         completeExperience,
         completeQuiz,
         toggleSaveTakeaway,
         toggleBookmarkExperience,
         markIdeaRevisited,
-        completeQuestManually,
         addExperience,
+        deleteUploadedExperience,
         setTranscript,
+        addNote,
+        updateNote,
+        deleteNote,
+        reviewCard,
         unlockPublishedAchievement,
-        resetDemoProgress,
+        deleteAllMyData,
+        resetDemoProgress: deleteAllMyData,
       }}
     >
       {children}

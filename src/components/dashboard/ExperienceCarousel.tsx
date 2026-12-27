@@ -64,8 +64,9 @@ export function ExperienceCarousel({
       >
         {experiences.map((exp, idx) => {
           const rec = state.records[exp.id];
-          const progress = rec?.progress ?? exp.initialProgress;
-          const completed = rec?.completed ?? progress >= 100;
+          const progress = rec?.progress ?? 0;
+          const completed = rec?.completed ?? false;
+          const isUploaded = exp.id.startsWith('up-');
 
           return (
             <motion.article
@@ -89,7 +90,12 @@ export function ExperienceCarousel({
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--text-muted)] mb-1.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-muted)] mb-1.5">
+                    {!isUploaded && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--border-strong)] text-[10px] font-semibold text-[var(--text-heading)]">
+                        Sample
+                      </span>
+                    )}
                     <span className="font-medium text-[var(--accent-primary)]">{exp.contentType}</span>
                     <span aria-hidden="true">·</span>
                     <span>{exp.language}</span>
@@ -108,7 +114,7 @@ export function ExperienceCarousel({
 
               <div className="mt-4 pt-3.5 border-t border-[var(--border-hairline)]">
                 <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] mb-1.5">
-                  <span>{exp.lastAccessed}</span>
+                  <span>{isUploaded ? exp.lastAccessed : 'Sample lesson'}</span>
                   <span className={`font-mono font-tabular font-medium ${completed ? 'text-[var(--accent-success)]' : 'text-[var(--text-heading)]'}`}>
                     {progress}%
                   </span>

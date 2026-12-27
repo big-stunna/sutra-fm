@@ -44,7 +44,7 @@ export function ExploreView({ globalSearch, onOpenExperience }: ExploreViewProps
           Where curiosity takes you next.
         </h1>
         <p className="mt-2 text-sm sm:text-[15px] text-[var(--text-muted)] max-w-2xl">
-          Explore concise briefings across research papers, lecture notes, essays, academic PDFs, and presentations.
+          Browse built-in sample briefings across research papers, lecture notes, essays, academic PDFs, and presentations.
         </p>
       </div>
 
@@ -124,7 +124,12 @@ export function ExploreView({ globalSearch, onOpenExperience }: ExploreViewProps
               >
                 <button type="button" onClick={() => onOpenExperience(exp)} className="w-full text-left cursor-pointer group block">
                   <ExperienceCover experience={exp} className={`w-full rounded-xl mb-4 ${isWide ? 'h-44' : 'h-36'}`} />
-                  <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--text-muted)] mb-1.5">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-muted)] mb-1.5">
+                    {!exp.id.startsWith('up-') && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--border-strong)] text-[10px] font-semibold text-[var(--text-heading)]">
+                        Sample
+                      </span>
+                    )}
                     <span className="font-medium text-[var(--accent-primary)]">{exp.contentType}</span>
                     <span aria-hidden="true">·</span>
                     <span>{exp.category}</span>

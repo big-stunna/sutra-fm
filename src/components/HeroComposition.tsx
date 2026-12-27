@@ -177,7 +177,7 @@ export function HeroComposition() {
           <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <p className="text-xs font-semibold text-[var(--text-heading)] truncate">
-                2-min briefing · {langObj.label}
+                Illustration · 2-min briefing ({langObj.label})
               </p>
               <span className="font-mono font-tabular text-[11px] text-[var(--text-muted)] shrink-0">
                 0:48 / 2:14
@@ -207,6 +207,9 @@ export function HeroComposition() {
                 />
               ))}
             </div>
+            <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+              Visual illustration · no audio plays here
+            </p>
           </div>
         </div>
       </motion.div>

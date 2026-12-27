@@ -17,3 +17,19 @@ export const saveAudio = (key: string, blob: Blob) =>
 
 export const loadAudio = (key: string) =>
   run<Blob | undefined>('readonly', (s) => s.get(key)).catch(() => undefined);
+
+export async function deleteAudioForExperience(experienceId: string): Promise<void> {
+  try {
+    const keys = await run<IDBValidKey[]>('readonly', (s) => s.getAllKeys());
+    const prefix = `${experienceId}:`;
+    const matching = keys.filter((k): k is string => typeof k === 'string' && k.startsWith(prefix));
+    await Promise.all(
+      matching.map((key) => run('readwrite', (s) => s.delete(key)).catch(() => undefined)),
+    );
+  } catch {
+    // ignore IndexedDB unavailability
+  }
+}
+
+export const clearAllAudio = () =>
+  run('readwrite', (s) => s.clear()).then(() => undefined).catch(() => undefined);

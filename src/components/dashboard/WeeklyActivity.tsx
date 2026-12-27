@@ -4,38 +4,29 @@ import { useLearning } from '../../context/LearningContext';
 
 type MetricMode = 'minutes' | 'episodes' | 'quizzes';
 
-const EPISODES_TEMPLATE = [2, 2, 1, 3, 2, 3, 1];
-const QUIZZES_TEMPLATE = [1, 2, 1, 2, 1, 2, 1];
-
 export function WeeklyActivity() {
   const { state, weeklyTotalMinutes } = useLearning();
   const [mode, setMode] = useState<MetricMode>('minutes');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
-  const series = useMemo(() => {
-    return state.weeklyMinutes.map((item, idx) => ({
-      day: item.day,
-      minutes: item.minutes,
-      episodes: EPISODES_TEMPLATE[idx] + (idx === 6 && state.todayMinutes > 20 ? 1 : 0),
-      quizzes: QUIZZES_TEMPLATE[idx] + (idx === 6 && state.completedQuestIds.includes('quest-quiz') ? 1 : 0),
-    }));
-  }, [state.weeklyMinutes, state.todayMinutes, state.completedQuestIds]);
+  const series = state.weeklyMinutes;
 
   const maxVal = useMemo(() => {
     if (mode === 'minutes') {
-      return Math.max(state.dailyGoalMinutes + 10, ...series.map((d) => d.minutes));
+      return Math.max(state.dailyGoalMinutes, ...series.map((d) => d.minutes));
     }
     if (mode === 'episodes') {
-      return Math.max(4, ...series.map((d) => d.episodes));
+      return Math.max(3, ...series.map((d) => d.episodes));
     }
-    return Math.max(4, ...series.map((d) => d.quizzes));
+    return Math.max(3, ...series.map((d) => d.quizzes));
   }, [mode, series, state.dailyGoalMinutes]);
 
   const weeklyGoalMinutes = state.dailyGoalMinutes * 7;
   const weeklyGoalPct = Math.min(100, Math.round((weeklyTotalMinutes / weeklyGoalMinutes) * 100));
-  const bestDay = series.reduce((best, curr) => (curr.minutes > best.minutes ? curr : best));
+  const bestDay = series.reduce((best, curr) => (curr.minutes > best.minutes ? curr : best), series[0]);
   const totalEpisodes = series.reduce((s, d) => s + d.episodes, 0);
   const totalQuizzes = series.reduce((s, d) => s + d.quizzes, 0);
+  const hasAnyActivity = weeklyTotalMinutes > 0 || totalEpisodes > 0 || totalQuizzes > 0;
 
   const goalPctLine = mode === 'minutes' ? Math.min(92, Math.round((state.dailyGoalMinutes / maxVal) * 100)) : 0;
 
@@ -48,7 +39,9 @@ export function WeeklyActivity() {
             Your learning rhythm
           </h2>
           <p className="mt-1 text-xs sm:text-sm text-[var(--text-muted)]">
-            {weeklyTotalMinutes}m listened · {totalEpisodes} episodes · {totalQuizzes} quizzes · {weeklyGoalPct}% of weekly goal
+            {hasAnyActivity
+              ? `${weeklyTotalMinutes}m listened · ${totalEpisodes} episodes · ${totalQuizzes} quizzes · ${weeklyGoalPct}% of weekly goal`
+              : 'No activity recorded yet this week. Complete a lesson or quiz to start tracking.'}
           </p>
         </div>
 
@@ -91,14 +84,14 @@ export function WeeklyActivity() {
         <div className="grid grid-cols-7 gap-2.5 sm:gap-5 items-end h-48">
           {series.map((item, idx) => {
             const rawVal = mode === 'minutes' ? item.minutes : mode === 'episodes' ? item.episodes : item.quizzes;
-            const heightPct = Math.max(10, Math.round((rawVal / maxVal) * 100));
+            const heightPct = rawVal === 0 ? 4 : Math.max(10, Math.round((rawVal / maxVal) * 100));
             const hitGoal = mode === 'minutes' ? item.minutes >= state.dailyGoalMinutes : rawVal >= 2;
             const isHovered = hoveredIdx === idx;
             const isToday = idx === 6;
 
             return (
               <div
-                key={item.day}
+                key={item.dateKey}
                 onMouseEnter={() => setHoveredIdx(idx)}
                 onMouseLeave={() => setHoveredIdx(null)}
                 onFocus={() => setHoveredIdx(idx)}
@@ -118,17 +111,19 @@ export function WeeklyActivity() {
 
                 <div className="w-full h-40 flex items-end justify-center">
                   <motion.div
-                    key={`${mode}-${item.day}`}
+                    key={`${mode}-${item.dateKey}`}
                     initial={{ scaleY: 0 }}
                     animate={{ scaleY: 1 }}
                     transition={{ duration: 0.48, delay: idx * 0.04, ease: [0.16, 1, 0.3, 1] }}
                     style={{ height: `${heightPct}%`, originY: 1 }}
                     className={`w-full max-w-[40px] rounded-t-xl transition-opacity ${
-                      hitGoal
-                        ? 'bg-[var(--accent-primary)]'
-                        : isToday
-                          ? 'bg-[var(--accent-sky)]'
-                          : 'bg-[var(--accent-highlight)]'
+                      rawVal === 0
+                        ? 'bg-[var(--border-hairline)]'
+                        : hitGoal
+                          ? 'bg-[var(--accent-primary)]'
+                          : isToday
+                            ? 'bg-[var(--accent-sky)]'
+                            : 'bg-[var(--accent-highlight)]'
                     } ${isHovered ? 'opacity-90' : ''}`}
                   />
                 </div>
@@ -152,13 +147,13 @@ export function WeeklyActivity() {
           <span>
             Best day:{' '}
             <strong className="font-mono font-tabular text-[var(--text-heading)]">
-              {bestDay.day} ({bestDay.minutes}m)
+              {bestDay && bestDay.minutes > 0 ? `${bestDay.day} (${bestDay.minutes}m)` : '—'}
             </strong>
           </span>
           <span>
             Current streak:{' '}
             <strong className="font-mono font-tabular text-[var(--accent-success)]">
-              {state.streakDays} days
+              {state.streakDays} {state.streakDays === 1 ? 'day' : 'days'}
             </strong>
           </span>
         </div>

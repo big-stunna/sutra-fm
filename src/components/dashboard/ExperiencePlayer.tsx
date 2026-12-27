@@ -1,11 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getStatus, synthesize, translateText } from '../../lib/api';
 import { loadAudio, saveAudio } from '../../lib/audioStore';
+import { buildTranscriptChapters, findActiveSegmentIndex } from '../../lib/transcript';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Bookmark, Check, CheckCircle2, Copy, Loader2, Pause, Play, Share2, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  Bookmark,
+  Check,
+  CheckCircle2,
+  Copy,
+  Loader2,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Share2,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../../data/demoExperiences';
 import type { UniverseExperience } from '../../data/learningUniverse';
 import { useLearning } from '../../context/LearningContext';
+import { useToast } from '../../context/ToastContext';
 import { ExperienceCover } from './ExperienceCover';
 import { Button } from '../Button';
 
@@ -24,15 +41,21 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
   const {
     state,
     markLanguageExplored,
+    recordListeningSeconds,
     updateExperienceProgress,
     completeExperience,
     completeQuiz,
     toggleSaveTakeaway,
     toggleBookmarkExperience,
+    deleteUploadedExperience,
     setTranscript,
+    addNote,
+    updateNote,
+    deleteNote,
   } = useLearning();
+  const { showToast } = useToast();
 
-  const [tab, setTab] = useState<'transcript' | 'takeaways' | 'quiz' | 'share'>('transcript');
+  const [tab, setTab] = useState<'transcript' | 'takeaways' | 'notes' | 'quiz' | 'share'>('transcript');
   const [language, setLanguage] = useState<SupportedLanguage>('English');
   const [isPlaying, setIsPlaying] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -43,7 +66,19 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
   const [quizSubmitted, setQuizSubmitted] = useState(false);
   const [sharePlatform, setSharePlatform] = useState<'linkedin' | 'x'>('linkedin');
   const [copied, setCopied] = useState(false);
+  const [confirmDeleteLesson, setConfirmDeleteLesson] = useState(false);
+
+  // Personal notes state
+  const [newNoteText, setNewNoteText] = useState('');
+  const [tagTimestamp, setTagTimestamp] = useState(true);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingNoteText, setEditingNoteText] = useState('');
+  const [confirmDeleteNoteId, setConfirmDeleteNoteId] = useState<string | null>(null);
+
   const audioRef = useRef<HTMLAudioElement>(null);
+  const lastTickTimeRef = useRef<number | null>(null);
+  const unrecordedSecRef = useRef<number>(0);
+
   const [audioUrl, setAudioUrl] = useState('');
   const [duration, setDuration] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -56,6 +91,14 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
   const stored = state.uploadedItems.find((item) => item.id === experience?.id);
   const transcript = (stored ?? experience)?.transcripts[language] ?? '';
 
+  const flushListeningSeconds = () => {
+    const whole = Math.floor(unrecordedSecRef.current);
+    if (whole > 0) {
+      unrecordedSecRef.current -= whole;
+      recordListeningSeconds(whole);
+    }
+  };
+
   useEffect(() => {
     getStatus().then((s) => setLive(s.live)).catch(() => setLive(null));
   }, []);
@@ -66,12 +109,17 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
     setIsPlaying(false);
     setBusy(false);
     setAudioError('');
+    lastTickTimeRef.current = null;
     if (!audioKey) return;
     let current = true;
     loadAudio(audioKey).then((blob) => {
       if (current && blob) setAudioUrl(URL.createObjectURL(blob));
     });
-    return () => { current = false; };
+    return () => {
+      current = false;
+      flushListeningSeconds();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioKey]);
 
   useEffect(() => () => { if (audioUrl) URL.revokeObjectURL(audioUrl); }, [audioUrl]);
@@ -116,17 +164,20 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
   const total = duration || experience?.durationSeconds || 0;
 
   const seek = (seconds: number) => {
-    setElapsed(seconds);
-    if (audioRef.current && audioUrl) audioRef.current.currentTime = seconds;
+    const clamped = Math.max(0, Math.min(total, seconds));
+    lastTickTimeRef.current = clamped;
+    setElapsed(clamped);
+    if (audioRef.current && audioUrl) audioRef.current.currentTime = clamped;
   };
 
   const handleLoaded = () => {
     const el = audioRef.current;
     if (!el || !experience || !Number.isFinite(el.duration)) return;
     setDuration(el.duration);
-    const pct = state.records[experience.id]?.progress ?? experience.initialProgress;
+    const pct = state.records[experience.id]?.progress ?? 0;
     el.currentTime = pct >= 100 ? 0 : (pct / 100) * el.duration;
     el.playbackRate = speed;
+    lastTickTimeRef.current = el.currentTime;
     setElapsed(el.currentTime);
   };
 
@@ -135,29 +186,48 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
     setTab('transcript');
     setLanguage(experience.language);
     setIsPlaying(false);
-    const savedPct = state.records[experience.id]?.progress ?? experience.initialProgress;
+    const savedPct = state.records[experience.id]?.progress ?? 0;
     setElapsed(savedPct >= 100 ? 0 : Math.round((savedPct / 100) * experience.durationSeconds));
     setAnswers({});
     setQuizSubmitted(false);
     setCopied(false);
+    setConfirmDeleteLesson(false);
+    setNewNoteText('');
+    setEditingNoteId(null);
+    setConfirmDeleteNoteId(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [experience?.id]);
 
   useEffect(() => {
     if (!experience) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (confirmDeleteLesson) setConfirmDeleteLesson(false);
+        else onClose();
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [experience, onClose]);
+  }, [experience, confirmDeleteLesson, onClose]);
 
   const waveHeights = useMemo(
     () => [24, 46, 32, 74, 88, 52, 38, 82, 92, 60, 44, 78, 64, 36, 70, 86, 48, 30, 62, 76, 44, 34, 68, 56, 42, 82, 54, 36],
-    []
+    [],
   );
+
+  const chapters = useMemo(
+    () => buildTranscriptChapters(transcript, total),
+    [transcript, total],
+  );
+  const flatSegments = useMemo(() => chapters.flatMap((c) => c.segments), [chapters]);
 
   if (!experience) return null;
 
+  const isUploaded = experience.id.startsWith('up-');
   const progressRatio = total > 0 ? elapsed / total : 0;
+  const activeSegIndex =
+    isPlaying || elapsed > 0 ? findActiveSegmentIndex(flatSegments, progressRatio) : -1;
+  const notes = state.notesByExperience[experience.id] ?? [];
   const record = state.records[experience.id];
   const isSavedExperience = state.bookmarkedExperienceIds.includes(experience.id);
   const score = experience.quiz.filter((q) => answers[q.id] === q.correctIndex).length;
@@ -167,6 +237,19 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
     try { await navigator.clipboard.writeText(experience.socialPosts[sharePlatform]); } catch {}
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleAddNote = () => {
+    if (!newNoteText.trim()) return;
+    addNote(experience.id, newNoteText, tagTimestamp && elapsed > 0 ? Math.floor(elapsed) : undefined);
+    setNewNoteText('');
+    showToast('Note saved to this lesson.');
+  };
+
+  const handleDeleteLesson = () => {
+    deleteUploadedExperience(experience.id);
+    showToast(`Deleted “${experience.title}” and its audio & notes.`, 'info');
+    onClose();
   };
 
   return (
@@ -182,12 +265,17 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
         >
           <div className="sticky top-0 z-10 bg-[var(--bg-surface)] border-b border-[var(--border-hairline)] px-5 sm:px-7 py-4 flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--text-muted)]">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-muted)]">
+                {!isUploaded && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--border-strong)] text-[10px] font-semibold text-[var(--text-heading)]">
+                    Sample
+                  </span>
+                )}
                 <span className="font-medium text-[var(--accent-primary)]">{experience.contentType}</span>
                 <span aria-hidden="true">·</span>
                 <span>{experience.category}</span>
                 <span aria-hidden="true">·</span>
-                <span>{experience.sourceLabel}</span>
+                <span className="truncate">{experience.sourceLabel}</span>
               </div>
               <h2 className="font-editorial text-xl sm:text-2xl font-semibold text-[var(--text-heading)] truncate">{experience.title}</h2>
             </div>
@@ -202,6 +290,17 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
                 >
                   <Share2 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
                   Publish
+                </button>
+              )}
+              {isUploaded && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteLesson(true)}
+                  aria-label="Delete uploaded lesson"
+                  title="Delete uploaded lesson"
+                  className="w-9 h-9 rounded-xl surface-card text-[var(--text-muted)] hover:text-red-500 flex items-center justify-center cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
                 </button>
               )}
               <button
@@ -220,20 +319,63 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
             </div>
           </div>
 
+          {confirmDeleteLesson && (
+            <div
+              role="alertdialog"
+              aria-label="Confirm delete uploaded lesson"
+              className="mx-5 sm:mx-7 mt-4 p-4 rounded-2xl surface-secondary border border-red-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <p className="text-xs sm:text-sm text-[var(--text-heading)]">
+                Delete <strong>{experience.title}</strong>, its cached audio, and its personal notes?
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button variant="secondary" size="sm" onClick={() => setConfirmDeleteLesson(false)}>Cancel</Button>
+                <button
+                  type="button"
+                  onClick={handleDeleteLesson}
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-red-600 text-white hover:bg-red-700 cursor-pointer"
+                >
+                  Delete lesson
+                </button>
+              </div>
+            </div>
+          )}
+
           <audio
             ref={audioRef}
             src={audioUrl || undefined}
             preload="metadata"
             onLoadedMetadata={handleLoaded}
-            onPlay={() => setIsPlaying(true)}
-            onPause={() => setIsPlaying(false)}
+            onPlay={() => {
+              setIsPlaying(true);
+              lastTickTimeRef.current = audioRef.current?.currentTime ?? 0;
+            }}
+            onPause={() => {
+              setIsPlaying(false);
+              flushListeningSeconds();
+              lastTickTimeRef.current = null;
+            }}
             onTimeUpdate={(e) => {
               const t = e.currentTarget.currentTime;
               setElapsed(t);
-              // A placeholder tone must not count as listening to the lesson.
-              if (live && total > 0 && !e.currentTarget.paused) updateExperienceProgress(experience.id, (t / total) * 100);
+              if (live && total > 0 && !e.currentTarget.paused) {
+                updateExperienceProgress(experience.id, (t / total) * 100);
+                if (lastTickTimeRef.current !== null) {
+                  const delta = t - lastTickTimeRef.current;
+                  if (delta > 0 && delta <= 5) {
+                    unrecordedSecRef.current += delta;
+                    if (unrecordedSecRef.current >= 15) flushListeningSeconds();
+                  }
+                }
+                lastTickTimeRef.current = t;
+              }
             }}
-            onEnded={() => { setIsPlaying(false); if (live) completeExperience(experience.id); }}
+            onEnded={() => {
+              setIsPlaying(false);
+              flushListeningSeconds();
+              lastTickTimeRef.current = null;
+              if (live) completeExperience(experience.id);
+            }}
           />
 
           <div className="p-5 sm:p-7 space-y-6">
@@ -326,6 +468,7 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
               {[
                 { id: 'transcript', label: 'Transcript' },
                 { id: 'takeaways', label: `Key takeaways (${experience.takeaways.length})` },
+                { id: 'notes', label: `Notes (${notes.length})` },
                 { id: 'quiz', label: '3-Question Quiz' },
                 { id: 'share', label: 'Share insight' },
               ].map((item) => (
@@ -336,9 +479,97 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
             </div>
 
             {tab === 'transcript' && (
-              <div className="surface-card rounded-2xl p-6">
-                <p className="text-xs text-[var(--accent-primary)] font-medium mb-2">Readable transcript · {language}</p>
-                <p className="text-[15px] sm:text-base leading-[1.8] text-[var(--text-main)]">{transcript || `Press play to translate this lesson into ${language}.`}</p>
+              <div className="surface-card rounded-2xl p-5 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-[var(--accent-primary)] font-medium">Readable transcript · {language}</p>
+                  {chapters.length > 0 && (
+                    <span className="text-[11px] text-[var(--text-muted)]">Click any chapter or line to seek</span>
+                  )}
+                </div>
+
+                {!transcript ? (
+                  <p className="text-[15px] sm:text-base leading-[1.8] text-[var(--text-main)]">
+                    Press play to translate this lesson into {language}.
+                  </p>
+                ) : (
+                  <>
+                    {chapters.length > 1 && (
+                      <div className="flex flex-wrap gap-2 pb-4 border-b border-[var(--border-hairline)]">
+                        {chapters.map((chap) => {
+                          const isCurrentChap = chap.segments.some((s) => s.index === activeSegIndex);
+                          return (
+                            <button
+                              key={chap.id}
+                              type="button"
+                              onClick={() => seek(chap.startRatio * total)}
+                              className={`text-left px-3 py-1.5 rounded-xl border text-xs transition-colors cursor-pointer ${
+                                isCurrentChap
+                                  ? 'bg-[var(--bg-surface-secondary)] border-[var(--accent-primary)] text-[var(--text-heading)]'
+                                  : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-heading)]'
+                              }`}
+                            >
+                              <span className="font-mono font-tabular text-[10px] text-[var(--accent-primary)] mr-1.5">
+                                {formatTime(chap.startSeconds)}
+                              </span>
+                              <span className="font-medium">{chap.title}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="space-y-4">
+                      {chapters.map((chap) => (
+                        <div key={chap.id} className="space-y-1.5">
+                          {chapters.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => seek(chap.startRatio * total)}
+                              className="inline-flex items-center gap-2 text-[11px] font-mono text-[var(--text-muted)] hover:text-[var(--accent-primary)] cursor-pointer"
+                            >
+                              <span>Chapter 0{chap.index + 1}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-tabular">{formatTime(chap.startSeconds)}</span>
+                            </button>
+                          )}
+                          <div className="flex flex-wrap gap-x-1.5 gap-y-1.5 text-[15px] sm:text-base leading-[1.75]">
+                            {chap.segments.map((seg) => {
+                              const isActive = seg.index === activeSegIndex;
+                              return (
+                                <button
+                                  key={seg.id}
+                                  type="button"
+                                  onClick={() => seek(seg.startRatio * total)}
+                                  title={`Seek to ${formatTime(seg.startSeconds)}`}
+                                  className={`text-left rounded-lg px-1.5 py-0.5 transition-colors cursor-pointer ${
+                                    seg.isTurnStart ? 'w-full mt-1.5' : ''
+                                  } ${
+                                    isActive
+                                      ? 'bg-[var(--accent-highlight)] text-[var(--text-heading)] font-medium'
+                                      : 'text-[var(--text-main)] hover:bg-[var(--bg-surface-secondary)]'
+                                  }`}
+                                >
+                                  {seg.isTurnStart && seg.speaker !== undefined && (
+                                    <span
+                                      className={`inline-block mr-2 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold align-middle ${
+                                        seg.speaker === 0
+                                          ? 'bg-[var(--accent-primary)]/15 text-[var(--accent-primary)]'
+                                          : 'bg-[var(--accent-success)]/15 text-[var(--accent-success)]'
+                                      }`}
+                                    >
+                                      {seg.speaker === 0 ? 'Host A' : 'Host B'}
+                                    </span>
+                                  )}
+                                  <span>{seg.text}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -356,6 +587,154 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {tab === 'notes' && (
+              <div className="space-y-4">
+                <div className="surface-card rounded-2xl p-5 space-y-3">
+                  <label htmlFor="lesson-note-input" className="block text-xs font-medium text-[var(--accent-primary)]">
+                    Personal note for this lesson
+                  </label>
+                  <textarea
+                    id="lesson-note-input"
+                    rows={3}
+                    value={newNoteText}
+                    onChange={(e) => setNewNoteText(e.target.value)}
+                    placeholder="Jot down an insight, question, or connection while listening..."
+                    className="w-full rounded-xl p-3 text-sm bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)] focus:border-[var(--accent-primary)] focus:outline-none resize-y"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <label className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={tagTimestamp}
+                        onChange={(e) => setTagTimestamp(e.target.checked)}
+                        className="accent-[var(--accent-primary)] rounded cursor-pointer"
+                      />
+                      <span>Tag current timestamp ({formatTime(elapsed)})</span>
+                    </label>
+                    <Button size="sm" disabled={!newNoteText.trim()} onClick={handleAddNote}>
+                      <Plus className="w-3.5 h-3.5" />
+                      Add note
+                    </Button>
+                  </div>
+                </div>
+
+                {notes.length === 0 ? (
+                  <div className="surface-card rounded-2xl p-8 text-center">
+                    <p className="font-editorial text-lg text-[var(--text-heading)]">No personal notes yet</p>
+                    <p className="text-xs text-[var(--text-muted)] mt-1">
+                      Notes you write here stay saved locally on this lesson.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {notes.map((note) => {
+                      const isEditing = editingNoteId === note.id;
+                      const isConfirmingDelete = confirmDeleteNoteId === note.id;
+                      return (
+                        <div key={note.id} className="surface-card rounded-2xl p-5 space-y-3">
+                          {isEditing ? (
+                            <>
+                              <textarea
+                                rows={3}
+                                value={editingNoteText}
+                                onChange={(e) => setEditingNoteText(e.target.value)}
+                                aria-label="Edit note"
+                                className="w-full rounded-xl p-3 text-sm bg-[var(--bg-canvas)] border border-[var(--accent-primary)] text-[var(--text-main)] focus:outline-none resize-y"
+                              />
+                              <div className="flex items-center justify-end gap-2">
+                                <Button variant="secondary" size="sm" onClick={() => setEditingNoteId(null)}>
+                                  Cancel
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  disabled={!editingNoteText.trim()}
+                                  onClick={() => {
+                                    updateNote(experience.id, note.id, editingNoteText);
+                                    setEditingNoteId(null);
+                                    showToast('Note updated.');
+                                  }}
+                                >
+                                  Save
+                                </Button>
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="flex items-start justify-between gap-3">
+                                <p className="text-sm text-[var(--text-main)] leading-relaxed whitespace-pre-wrap">
+                                  {note.text}
+                                </p>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingNoteId(note.id);
+                                      setEditingNoteText(note.text);
+                                      setConfirmDeleteNoteId(null);
+                                    }}
+                                    aria-label="Edit note"
+                                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-surface-secondary)] cursor-pointer"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteNoteId(isConfirmingDelete ? null : note.id)}
+                                    aria-label="Delete note"
+                                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-red-500 hover:bg-[var(--bg-surface-secondary)] cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                                <div className="flex items-center gap-2">
+                                  {note.timestampSeconds !== undefined && (
+                                    <button
+                                      type="button"
+                                      onClick={() => seek(note.timestampSeconds!)}
+                                      className="font-mono font-tabular px-2 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] text-[var(--accent-primary)] hover:underline cursor-pointer"
+                                    >
+                                      @ {formatTime(note.timestampSeconds)}
+                                    </button>
+                                  )}
+                                  <span>{note.updatedAt ? `Edited ${note.updatedAt}` : note.createdAt}</span>
+                                </div>
+
+                                {isConfirmingDelete && (
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteNoteId(null)}
+                                      className="text-xs text-[var(--text-muted)] hover:text-[var(--text-heading)] cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        deleteNote(experience.id, note.id);
+                                        setConfirmDeleteNoteId(null);
+                                        showToast('Note deleted.', 'info');
+                                      }}
+                                      className="text-xs font-semibold text-red-500 hover:underline cursor-pointer"
+                                    >
+                                      Confirm delete
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 

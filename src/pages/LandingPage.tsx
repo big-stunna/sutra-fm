@@ -203,7 +203,7 @@ export function LandingPage() {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center">
               <div className="lg:col-span-7 order-2 lg:order-1 surface-card rounded-3xl p-6 sm:p-8 soft-elevation">
                 <div className="flex items-center justify-between text-xs text-[var(--text-muted)] pb-3 border-b border-[var(--border-hairline)]">
-                  <span>Interactive knowledge map</span>
+                  <span>Interactive illustration · Knowledge map</span>
                   <span>Tap a node</span>
                 </div>
 
@@ -296,7 +296,7 @@ export function LandingPage() {
 
               <div className="lg:col-span-7 surface-card rounded-3xl p-6 sm:p-8 soft-elevation space-y-5">
                 <div className="flex items-center justify-between text-xs text-[var(--text-muted)] pb-3 border-b border-[var(--border-hairline)]">
-                  <span>Quick knowledge check</span>
+                  <span>Sample illustration · Knowledge check</span>
                   <span className="font-mono font-tabular text-[var(--accent-success)]">+15 XP on finish</span>
                 </div>
                 <p className="font-editorial text-xl text-[var(--text-heading)]">

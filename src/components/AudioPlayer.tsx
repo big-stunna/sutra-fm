@@ -83,7 +83,7 @@ export function AudioPlayer({
           <div className="flex flex-wrap items-center gap-x-2 text-xs text-[var(--text-muted)] mb-1">
             <span>{experience.chapterLabel}</span>
             <span aria-hidden="true">·</span>
-            <span>Interactive preview</span>
+            <span>Illustration</span>
           </div>
           <h3 className={`font-editorial font-semibold text-[var(--text-heading)] leading-snug ${compact ? 'text-lg' : 'text-xl sm:text-2xl'}`}>
             {experience.title}
@@ -184,7 +184,7 @@ export function AudioPlayer({
         </div>
 
         <p className="text-xs text-[var(--text-muted)]">
-          Visual demo preview · Live voice audio coming soon
+          Illustration only · Real voice audio is generated in the dashboard
         </p>
       </div>
     </div>

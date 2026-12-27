@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { CheckCircle2, Moon, RotateCcw, Sun } from 'lucide-react';
+import { CheckCircle2, Moon, Sun, Trash2 } from 'lucide-react';
 import { LearningProvider, useLearning } from '../context/LearningContext';
 import { useCommunity } from '../context/CommunityContext';
 import { useDemoAuth } from '../context/DemoAuthContext';
@@ -23,6 +23,7 @@ import { AchievementGrid } from '../components/dashboard/AchievementGrid';
 import { ExploreView } from '../components/dashboard/ExploreView';
 import { LibraryView } from '../components/dashboard/LibraryView';
 import { MyLearningView } from '../components/dashboard/MyLearningView';
+import { FlashcardsView } from '../components/dashboard/FlashcardsView';
 import { CreateExperienceModal } from '../components/dashboard/CreateExperienceModal';
 import { PublishModal } from '../components/dashboard/PublishModal';
 import { ExperiencePlayer } from '../components/dashboard/ExperiencePlayer';
@@ -37,7 +38,7 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
   const { user, updatePreferredLanguage } = useDemoAuth();
   const { theme, setTheme } = useTheme();
   const { showToast } = useToast();
-  const { allExperiences, state, levelInfo, markLanguageExplored, resetDemoProgress } = useLearning();
+  const { allExperiences, state, levelInfo, markLanguageExplored, deleteAllMyData } = useLearning();
   const { resetCommunityDemo } = useCommunity();
 
   const [activeTab, setActiveTab] = useState<UniverseTab>(initialTab);
@@ -49,6 +50,7 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
   const [publishPrefill, setPublishPrefill] = useState<{ title: string; expId?: string }>({ title: '' });
   const [activeExperience, setActiveExperience] = useState<UniverseExperience | null>(null);
   const [settingsSaved, setSettingsSaved] = useState('');
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -75,8 +77,9 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
 
   const continueExperiences = allExperiences.filter((e) => {
     const rec = state.records[e.id];
-    return (rec?.progress ?? e.initialProgress) > 0 || e.id.startsWith('up-');
+    return (rec?.progress ?? 0) > 0 || e.id.startsWith('up-');
   });
+  const sampleExperiences = allExperiences.filter((e) => !e.id.startsWith('up-'));
 
   const isCommunityTab =
     activeTab === 'community' ||
@@ -139,13 +142,22 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                 <LearningOverview />
 
                 <ExperienceCarousel
-                  title="Continue learning"
-                  subtitle="Recently played research papers, lecture notes, book chapters, and audio briefings."
-                  experiences={continueExperiences}
+                  title={continueExperiences.length > 0 ? 'Continue learning' : 'Sample library'}
+                  subtitle={
+                    continueExperiences.length > 0
+                      ? 'Your uploaded lessons and recently started sessions.'
+                      : 'Built-in sample lessons to try right away, or upload your own document above.'
+                  }
+                  experiences={continueExperiences.length > 0 ? continueExperiences : sampleExperiences}
                   onOpenExperience={setActiveExperience}
                 />
 
-                <DailyQuest />
+                <DailyQuest
+                  onStartQuest={(questId) => {
+                    if (questId === 'quest-revisit') setActiveTab('flashcards');
+                    else setActiveTab('explore');
+                  }}
+                />
 
                 <KnowledgeConstellation onOpenExperience={setActiveExperience} />
 
@@ -202,6 +214,16 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
               <motion.div key="tab-kmap" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} className="space-y-10">
                 <KnowledgeConstellation onOpenExperience={setActiveExperience} expanded />
                 <KnowledgeCollection onRevisit={setActiveExperience} />
+              </motion.div>
+            )}
+
+            {activeTab === 'flashcards' && (
+              <motion.div key="tab-flashcards" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }}>
+                <FlashcardsView
+                  onOpenCreate={() => setCreateOpen(true)}
+                  onOpenExplore={() => setActiveTab('explore')}
+                  onOpenExperience={setActiveExperience}
+                />
               </motion.div>
             )}
 
@@ -331,23 +353,54 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                     {settingsSaved && <p className="mt-3 text-xs font-medium text-[var(--accent-success)]">{settingsSaved}</p>}
                   </div>
 
-                  <div className="pt-5 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-[var(--text-heading)]">Reset demo progress</p>
-                      <p className="text-xs text-[var(--text-muted)]">Restore quests, XP, community follows, and sample publications.</p>
+                  <div className="pt-5 border-t border-[var(--border-hairline)] space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-semibold text-[var(--text-heading)]">Delete all my data</p>
+                        <p className="text-xs text-[var(--text-muted)]">
+                          Remove uploaded lessons, cached IndexedDB audio, notes, flashcards, saved ideas, XP, and community state.
+                        </p>
+                      </div>
+                      {!confirmDeleteAll && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setConfirmDeleteAll(true)}
+                        >
+                          <Trash2 className="w-3.5 h-3.5 text-red-500" />
+                          Delete all my data
+                        </Button>
+                      )}
                     </div>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        resetDemoProgress();
-                        resetCommunityDemo();
-                        showToast('Demo progress and community state reset.');
-                      }}
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Reset demo
-                    </Button>
+
+                    {confirmDeleteAll && (
+                      <div
+                        role="alertdialog"
+                        aria-label="Confirm delete all local data"
+                        className="rounded-2xl surface-secondary border border-red-500/45 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <p className="text-xs text-[var(--text-heading)] leading-relaxed">
+                          This permanently clears all uploaded lessons, generated audio in IndexedDB, notes, flashcards, and progress in this browser.
+                        </p>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Button variant="secondary" size="sm" onClick={() => setConfirmDeleteAll(false)}>
+                            Cancel
+                          </Button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              deleteAllMyData();
+                              resetCommunityDemo();
+                              setConfirmDeleteAll(false);
+                              showToast('All local learning data, notes, and cached audio deleted.');
+                            }}
+                            className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-red-600 text-white hover:bg-red-700 cursor-pointer whitespace-nowrap"
+                          >
+                            Confirm delete all
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </motion.div>

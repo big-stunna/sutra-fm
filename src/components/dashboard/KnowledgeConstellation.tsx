@@ -1,48 +1,8 @@
-import { useMemo, useState } from 'react';
-import { motion } from 'framer-motion';
-import { ArrowUpRight } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowUpRight, Bookmark, FolderOpen, List, Network } from 'lucide-react';
 import { useLearning } from '../../context/LearningContext';
-import type { UniverseExperience } from '../../data/learningUniverse';
-
-interface ConstellationNode {
-  id: string;
-  label: string;
-  subject: 'Psychology' | 'Science & Tech' | 'Engineering' | 'Design' | 'History';
-  x: number;
-  y: number;
-  sessionsCount: number;
-  importance: 'Core' | 'Growing' | 'Emerging';
-  experienceId: string;
-  summary: string;
-  driftDelay: number;
-}
-
-const NODES: ConstellationNode[] = [
-  { id: 'psych', label: 'Cognitive Models', subject: 'Psychology', x: 145, y: 120, sessionsCount: 5, importance: 'Core', experienceId: 'thinking-fast-slow', summary: 'Intuition vs. deliberate reflection when framing assumptions.', driftDelay: 0.1 },
-  { id: 'habits', label: 'Habit Systems', subject: 'Psychology', x: 280, y: 78, sessionsCount: 4, importance: 'Core', experienceId: 'atomic-habits', summary: 'Low-friction cues and two-minute entry rituals.', driftDelay: 0.5 },
-  { id: 'focus', label: 'Deep Focus', subject: 'Psychology', x: 392, y: 152, sessionsCount: 6, importance: 'Core', experienceId: 'deep-work', summary: 'Protecting uninterrupted cognitive windows from attention residue.', driftDelay: 0.0 },
-  { id: 'money', label: 'Temperament', subject: 'Psychology', x: 205, y: 242, sessionsCount: 3, importance: 'Growing', experienceId: 'psychology-of-money', summary: 'Margin of safety and patience under long-term uncertainty.', driftDelay: 0.8 },
-  { id: 'systems', label: 'Distributed Systems', subject: 'Engineering', x: 542, y: 98, sessionsCount: 5, importance: 'Core', experienceId: 'distributed-systems-101', summary: 'Majority quorums, heartbeats, and fault-tolerant consensus.', driftDelay: 0.3 },
-  { id: 'grid', label: 'Clean Energy', subject: 'Science & Tech', x: 675, y: 158, sessionsCount: 2, importance: 'Emerging', experienceId: 'climate-grid-storage', summary: 'Peak shifting midday solar generation into evening reliability.', driftDelay: 1.1 },
-  { id: 'crispr', label: 'Gene Editing', subject: 'Science & Tech', x: 590, y: 252, sessionsCount: 4, importance: 'Growing', experienceId: 'crispr-primer', summary: 'Guide RNA addressing paired with endogenous cellular repair.', driftDelay: 0.6 },
-  { id: 'design', label: 'Visual Hierarchy', subject: 'Design', x: 365, y: 274, sessionsCount: 3, importance: 'Growing', experienceId: 'swiss-typography', summary: 'Using proportion, alignment, and whitespace over heavy borders.', driftDelay: 0.9 },
-  { id: 'history', label: 'Urban Planning', subject: 'History', x: 108, y: 282, sessionsCount: 2, importance: 'Emerging', experienceId: 'indus-urban-planning', summary: 'Harappan 1:2:4 masonry ratios and civic drainage grids.', driftDelay: 1.3 },
-];
-
-const EDGES: [string, string][] = [
-  ['psych', 'habits'],
-  ['habits', 'focus'],
-  ['psych', 'money'],
-  ['focus', 'systems'],
-  ['focus', 'design'],
-  ['systems', 'grid'],
-  ['grid', 'crispr'],
-  ['systems', 'crispr'],
-  ['money', 'history'],
-  ['habits', 'design'],
-];
-
-const SUBJECT_FILTERS = ['All', 'Psychology', 'Science & Tech', 'Engineering', 'Design', 'History'] as const;
+import type { KnowledgeCategory, UniverseExperience } from '../../data/learningUniverse';
+import { buildKnowledgeMap, type KnowledgeMapGraphNode } from '../../lib/knowledgeMap';
 
 interface KnowledgeConstellationProps {
   onOpenExperience: (exp: UniverseExperience) => void;
@@ -50,31 +10,57 @@ interface KnowledgeConstellationProps {
 }
 
 export function KnowledgeConstellation({ onOpenExperience, expanded = false }: KnowledgeConstellationProps) {
-  const { allExperiences, state } = useLearning();
-  const [filter, setFilter] = useState<(typeof SUBJECT_FILTERS)[number]>('All');
-  const [activeId, setActiveId] = useState<string>('focus');
+  const { userExperiences, allExperiences, state } = useLearning();
+  const [filter, setFilter] = useState<'All' | KnowledgeCategory>('All');
+  const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
+  const [selectedId, setSelectedId] = useState<string>('');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
-  const nodeMap = useMemo(() => new Map(NODES.map((n) => [n.id, n])), []);
-  const activeNode = nodeMap.get(activeId) ?? NODES[2];
-  const hoveredNode = hoveredId ? nodeMap.get(hoveredId) : null;
-  const linkedExp = allExperiences.find((e) => e.id === activeNode.experienceId);
-  const linkedRec = linkedExp ? state.records[linkedExp.id] : undefined;
-  const masteryPct = linkedRec?.progress ?? linkedExp?.initialProgress ?? 0;
+  const filteredExperiences = useMemo(
+    () => (filter === 'All' ? userExperiences : userExperiences.filter((e) => e.category === filter)),
+    [userExperiences, filter],
+  );
+
+  const mapData = useMemo(
+    () => buildKnowledgeMap(filteredExperiences, state.records, state.savedTakeawayIds),
+    [filteredExperiences, state.records, state.savedTakeawayIds],
+  );
+
+  const categoriesPresent = useMemo(
+    () => Array.from(new Set(userExperiences.map((e) => e.category))),
+    [userExperiences],
+  );
+
+  const nodeMap = useMemo(() => new Map(mapData.nodes.map((n) => [n.id, n])), [mapData.nodes]);
+
+  useEffect(() => {
+    if (mapData.nodes.length === 0) {
+      setSelectedId('');
+      return;
+    }
+    if (!selectedId || !nodeMap.has(selectedId)) {
+      const firstLesson = mapData.nodes.find((n) => n.kind === 'lesson') ?? mapData.nodes[0];
+      setSelectedId(firstLesson.id);
+    }
+  }, [mapData.nodes, nodeMap, selectedId]);
+
+  const activeNode: KnowledgeMapGraphNode | null = selectedId ? (nodeMap.get(selectedId) ?? null) : null;
+  const hoveredNode = hoveredId ? (nodeMap.get(hoveredId) ?? null) : null;
+  const linkedExp = activeNode?.experienceId
+    ? allExperiences.find((e) => e.id === activeNode.experienceId)
+    : undefined;
 
   const connectedNeighbors = useMemo(() => {
+    if (!activeNode) return [];
     const ids = new Set<string>();
-    for (const [a, b] of EDGES) {
-      if (a === activeId) ids.add(b);
-      if (b === activeId) ids.add(a);
+    for (const edge of mapData.edges) {
+      if (edge.from === activeNode.id) ids.add(edge.to);
+      if (edge.to === activeNode.id) ids.add(edge.from);
     }
     return Array.from(ids)
       .map((id) => nodeMap.get(id))
-      .filter((n): n is ConstellationNode => Boolean(n));
-  }, [activeId, nodeMap]);
-
-  const isHighlighted = (node: ConstellationNode) => filter === 'All' || node.subject === filter;
-  const getRadius = (node: ConstellationNode) => 17 + node.sessionsCount * 2.2;
+      .filter((n): n is KnowledgeMapGraphNode => Boolean(n));
+  }, [activeNode, mapData.edges, nodeMap]);
 
   return (
     <section className="surface-card rounded-3xl p-6 sm:p-8 soft-elevation">
@@ -82,215 +68,256 @@ export function KnowledgeConstellation({ onOpenExperience, expanded = false }: K
         <div>
           <p className="text-xs font-medium text-[var(--accent-primary)] mb-1">Knowledge map</p>
           <h2 className="font-editorial text-2xl sm:text-[30px] font-semibold text-[var(--text-heading)]">
-            Your knowledge constellation
+            Your knowledge map
           </h2>
           <p className="mt-1.5 text-sm text-[var(--text-muted)] max-w-xl">
-            Node sizes reflect your learning frequency. Hover to preview a concept, or click to inspect its connections and launch its briefing.
+            Built from your uploaded and studied lessons: category → lesson → takeaway.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {SUBJECT_FILTERS.map((subj) => (
-            <button
-              key={subj}
-              type="button"
-              onClick={() => setFilter(subj)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                filter === subj
-                  ? 'bg-[var(--accent-primary)] text-white dark:text-[#0B1220] border-[var(--accent-primary)]'
-                  : 'bg-[var(--bg-surface-secondary)] text-[var(--text-muted)] border-[var(--border-hairline)] hover:text-[var(--text-heading)]'
-              }`}
-            >
-              {subj}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Interactive SVG Graph */}
-        <div className="lg:col-span-8 relative rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] paper-grid overflow-hidden p-2 sm:p-4">
-          {hoveredNode && hoveredNode.id !== activeNode.id && (
-            <div className="hidden sm:block absolute top-3 left-3 z-10 px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] text-xs shadow-sm pointer-events-none">
-              <span className="font-semibold text-[var(--text-heading)]">{hoveredNode.label}</span>
-              <span className="text-[var(--text-muted)]"> · {hoveredNode.subject} · {hoveredNode.sessionsCount} sessions</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {categoriesPresent.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['All', ...categoriesPresent] as const).map((subj) => (
+                <button
+                  key={subj}
+                  type="button"
+                  onClick={() => setFilter(subj)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                    filter === subj
+                      ? 'bg-[var(--accent-primary)] text-white dark:text-[#0B1220] border-[var(--accent-primary)]'
+                      : 'bg-[var(--bg-surface-secondary)] text-[var(--text-muted)] border-[var(--border-hairline)] hover:text-[var(--text-heading)]'
+                  }`}
+                >
+                  {subj}
+                </button>
+              ))}
             </div>
           )}
 
-          <svg
-            viewBox="0 0 800 340"
-            className={`w-full ${expanded ? 'h-[320px] sm:h-[420px]' : 'h-[260px] sm:h-[340px]'} select-none`}
-            role="img"
-            aria-label="Interactive concept network graph"
-          >
-            {EDGES.map(([fromId, toId]) => {
-              const a = nodeMap.get(fromId);
-              const b = nodeMap.get(toId);
-              if (!a || !b) return null;
-              const connected = fromId === activeId || toId === activeId;
-              const edgeVisible = isHighlighted(a) && isHighlighted(b);
-              return (
-                <motion.line
-                  key={`${fromId}-${toId}`}
-                  x1={a.x}
-                  y1={a.y}
-                  x2={b.x}
-                  y2={b.y}
-                  stroke={connected ? 'var(--accent-primary)' : 'var(--border-strong)'}
-                  strokeWidth={connected ? 2.2 : 1.25}
-                  strokeOpacity={edgeVisible ? (connected ? 0.92 : 0.62) : 0.16}
-                  strokeDasharray={connected ? '0' : '4 5'}
-                  initial={{ pathLength: 0 }}
-                  whileInView={{ pathLength: 1 }}
-                  viewport={{ once: true, amount: 0.2 }}
-                  transition={{ duration: 0.85, ease: [0.16, 1, 0.3, 1] }}
-                />
-              );
-            })}
-
-            {NODES.map((node, idx) => {
-              const active = node.id === activeId;
-              const visible = isHighlighted(node);
-              const r = getRadius(node);
-              const neighbor = connectedNeighbors.some((n) => n.id === node.id);
-
-              return (
-                <motion.g
-                  key={node.id}
-                  onClick={() => setActiveId(node.id)}
-                  onMouseEnter={() => setHoveredId(node.id)}
-                  onMouseLeave={() => setHoveredId(null)}
-                  className="cursor-pointer"
-                  animate={{ y: active ? 0 : [0, -2.5, 0] }}
-                  transition={{
-                    duration: 4.5 + (idx % 3) * 0.9,
-                    repeat: Infinity,
-                    ease: 'easeInOut',
-                    delay: node.driftDelay,
-                  }}
-                  style={{ opacity: visible ? 1 : 0.22 }}
-                >
-                  {active && (
-                    <motion.circle
-                      cx={node.x}
-                      cy={node.y}
-                      r={r + 8}
-                      fill="none"
-                      stroke="var(--accent-sky)"
-                      strokeWidth="1.5"
-                      animate={{ scale: [1, 1.13, 1], opacity: [0.85, 0.3, 0.85] }}
-                      transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
-                      style={{ transformOrigin: `${node.x}px ${node.y}px` }}
-                    />
-                  )}
-                  <motion.circle
-                    cx={node.x}
-                    cy={node.y}
-                    r={r}
-                    fill={active ? 'var(--accent-primary)' : neighbor ? 'var(--bg-surface-secondary)' : 'var(--bg-surface)'}
-                    stroke={active ? 'var(--accent-sky)' : 'var(--accent-primary)'}
-                    strokeWidth={active ? 2.4 : neighbor ? 2 : 1.4}
-                    initial={{ scale: 0 }}
-                    whileInView={{ scale: 1 }}
-                    viewport={{ once: true }}
-                    transition={{ duration: 0.38, delay: idx * 0.035 }}
-                    whileHover={{ scale: 1.08 }}
-                    style={{ transformOrigin: `${node.x}px ${node.y}px` }}
-                  />
-                  <text
-                    x={node.x}
-                    y={node.y + 4}
-                    textAnchor="middle"
-                    fontSize="10.5"
-                    fontWeight={600}
-                    fill={active ? '#FFFFFF' : 'var(--text-heading)'}
-                    className="font-mono font-tabular pointer-events-none"
-                  >
-                    {node.sessionsCount}
-                  </text>
-                  <text
-                    x={node.x}
-                    y={node.y + r + 16}
-                    textAnchor="middle"
-                    fontSize="11.5"
-                    fontWeight={active ? 600 : 500}
-                    fill="var(--text-heading)"
-                    className="pointer-events-none"
-                  >
-                    {node.label}
-                  </text>
-                </motion.g>
-              );
-            })}
-          </svg>
-        </div>
-
-        {/* Dedicated Concept Detail Panel */}
-        <div className="lg:col-span-4 rounded-2xl surface-secondary p-5 sm:p-6 flex flex-col justify-between">
-          <div>
-            <p className="text-xs text-[var(--text-muted)]">
-              <span>{activeNode.subject}</span>
-              <span className="mx-1.5" aria-hidden="true">·</span>
-              <span>{activeNode.importance} concept</span>
-            </p>
-            <h3 className="mt-1.5 font-editorial text-2xl font-semibold text-[var(--text-heading)] leading-tight">
-              {activeNode.label}
-            </h3>
-            <p className="mt-2.5 text-sm text-[var(--text-muted)] leading-relaxed">
-              {activeNode.summary}
-            </p>
-
-            {/* Mastery indicator */}
-            <div className="mt-5 pt-4 border-t border-[var(--border-hairline)]">
-              <div className="flex items-center justify-between text-xs mb-1.5">
-                <span className="text-[var(--text-muted)]">Session frequency</span>
-                <span className="font-mono font-tabular font-medium text-[var(--text-heading)]">
-                  {activeNode.sessionsCount} touchpoints · {masteryPct}% listened
-                </span>
-              </div>
-              <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface)] overflow-hidden">
-                <motion.div
-                  key={activeNode.id}
-                  initial={{ width: 0 }}
-                  animate={{ width: `${Math.max(12, masteryPct)}%` }}
-                  transition={{ duration: 0.45 }}
-                  className="h-full rounded-full bg-[var(--accent-primary)]"
-                />
-              </div>
+          {userExperiences.length > 0 && (
+            <div className="hidden md:inline-flex items-center p-1 surface-secondary rounded-xl">
+              <button
+                type="button"
+                onClick={() => setViewMode('graph')}
+                aria-label="Graph view"
+                className={`p-1.5 rounded-lg cursor-pointer ${viewMode === 'graph' ? 'bg-[var(--bg-surface)] text-[var(--accent-primary)] shadow-sm' : 'text-[var(--text-muted)]'}`}
+              >
+                <Network className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                aria-label="List view"
+                className={`p-1.5 rounded-lg cursor-pointer ${viewMode === 'list' ? 'bg-[var(--bg-surface)] text-[var(--accent-primary)] shadow-sm' : 'text-[var(--text-muted)]'}`}
+              >
+                <List className="w-4 h-4" />
+              </button>
             </div>
+          )}
+        </div>
+      </div>
 
-            {/* Connected neighbor buttons */}
-            {connectedNeighbors.length > 0 && (
-              <div className="mt-5">
-                <p className="text-xs text-[var(--text-muted)] mb-2">Connected ideas</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {connectedNeighbors.map((n) => (
-                    <button
-                      key={n.id}
-                      type="button"
-                      onClick={() => setActiveId(n.id)}
-                      className="px-2.5 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--accent-primary)] text-xs font-medium text-[var(--text-heading)] transition-colors cursor-pointer"
-                    >
-                      {n.label}
-                    </button>
+      {userExperiences.length === 0 ? (
+        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-8 sm:p-10 text-center space-y-3">
+          <FolderOpen className="w-7 h-7 text-[var(--accent-sky)] mx-auto" />
+          <p className="font-editorial text-xl text-[var(--text-heading)]">Your knowledge map starts empty</p>
+          <p className="text-xs sm:text-sm text-[var(--text-muted)] max-w-md mx-auto">
+            Upload a document or open a sample lesson to connect categories, lessons, and key takeaways here.
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* Mobile list view (always visible below md, or on desktop when list mode selected) */}
+          <div className={viewMode === 'list' ? 'block space-y-4' : 'md:hidden space-y-4'}>
+            {mapData.groups.map((group) => (
+              <div key={group.id} className="rounded-2xl surface-secondary p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-editorial text-lg font-semibold text-[var(--text-heading)]">{group.category}</h3>
+                  <span className="font-mono font-tabular text-xs text-[var(--text-muted)]">
+                    {group.lessons.length} {group.lessons.length === 1 ? 'lesson' : 'lessons'}
+                  </span>
+                </div>
+                <div className="space-y-3">
+                  {group.lessons.map((lesson) => (
+                    <div key={lesson.id} className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-hairline)] p-3.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenExperience(lesson.experience)}
+                          className="text-left font-semibold text-sm text-[var(--text-heading)] hover:text-[var(--accent-primary)] cursor-pointer"
+                        >
+                          {lesson.experience.title}
+                        </button>
+                        <span className="font-mono font-tabular text-[11px] text-[var(--text-muted)] shrink-0">
+                          {lesson.progress}%
+                        </span>
+                      </div>
+                      {lesson.takeaways.length > 0 && (
+                        <ul className="space-y-1.5 pl-3 border-l-2 border-[var(--border-strong)]">
+                          {lesson.takeaways.map((tk) => (
+                            <li key={tk.id} className="text-xs text-[var(--text-muted)] leading-relaxed flex items-start gap-1.5">
+                              {state.savedTakeawayIds.includes(tk.id) && (
+                                <Bookmark className="w-3 h-3 text-[var(--accent-primary)] fill-[var(--accent-primary)] shrink-0 mt-0.5" />
+                              )}
+                              <span>{tk.text}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
                   ))}
                 </div>
               </div>
-            )}
+            ))}
           </div>
 
-          {linkedExp && (
-            <button
-              type="button"
-              onClick={() => onOpenExperience(linkedExp)}
-              className="mt-6 w-full inline-flex items-center justify-between px-4 py-2.5 rounded-xl bg-[var(--accent-primary)] hover:opacity-95 text-white dark:text-[#0B1220] text-xs font-semibold transition-opacity cursor-pointer"
-            >
-              <span className="truncate pr-2">Open “{linkedExp.title}”</span>
-              <ArrowUpRight className="w-4 h-4 shrink-0" aria-hidden="true" />
-            </button>
+          {/* Desktop SVG Graph + Detail Panel */}
+          {viewMode === 'graph' && (
+            <div className="hidden md:grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+              <div className="lg:col-span-8 relative rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] paper-grid overflow-hidden p-3">
+                {hoveredNode && hoveredNode.id !== activeNode?.id && (
+                  <div className="absolute top-3 left-3 z-10 px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] text-xs shadow-sm pointer-events-none max-w-xs truncate">
+                    <span className="font-semibold text-[var(--text-heading)]">{hoveredNode.fullText}</span>
+                    <span className="text-[var(--text-muted)]"> · {hoveredNode.kind}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-4 text-[11px] text-[var(--text-muted)] px-2 pb-2">
+                  <span>Category</span>
+                  <span aria-hidden="true">→</span>
+                  <span>Lesson</span>
+                  <span aria-hidden="true">→</span>
+                  <span>Takeaway</span>
+                </div>
+
+                <svg
+                  viewBox={`0 0 ${mapData.width} ${mapData.height}`}
+                  className={`w-full ${expanded ? 'min-h-[340px]' : 'max-h-[420px]'} select-none`}
+                  role="img"
+                  aria-label="Knowledge map connecting categories, lessons, and takeaways"
+                >
+                  {mapData.edges.map((edge) => {
+                    const a = nodeMap.get(edge.from);
+                    const b = nodeMap.get(edge.to);
+                    if (!a || !b) return null;
+                    const connected = activeNode && (edge.from === activeNode.id || edge.to === activeNode.id);
+                    return (
+                      <line
+                        key={`${edge.from}-${edge.to}`}
+                        x1={a.x}
+                        y1={a.y}
+                        x2={b.x}
+                        y2={b.y}
+                        stroke={connected ? 'var(--accent-primary)' : 'var(--border-strong)'}
+                        strokeWidth={connected ? 2.2 : 1.3}
+                        strokeOpacity={connected ? 0.92 : 0.65}
+                      />
+                    );
+                  })}
+
+                  {mapData.nodes.map((node) => {
+                    const active = activeNode?.id === node.id;
+                    const neighbor = connectedNeighbors.some((n) => n.id === node.id);
+                    const fill = active
+                      ? 'var(--accent-primary)'
+                      : node.kind === 'category'
+                        ? 'var(--bg-surface-secondary)'
+                        : node.saved
+                          ? 'var(--accent-highlight)'
+                          : 'var(--bg-surface)';
+
+                    return (
+                      <g
+                        key={node.id}
+                        tabIndex={0}
+                        role="button"
+                        aria-label={`${node.kind}: ${node.fullText}`}
+                        onClick={() => setSelectedId(node.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedId(node.id);
+                          }
+                        }}
+                        onMouseEnter={() => setHoveredId(node.id)}
+                        onMouseLeave={() => setHoveredId(null)}
+                        className="cursor-pointer focus:outline-none"
+                      >
+                        <circle
+                          cx={node.x}
+                          cy={node.y}
+                          r={node.r}
+                          fill={fill}
+                          stroke={active || neighbor ? 'var(--accent-primary)' : 'var(--border-strong)'}
+                          strokeWidth={active ? 2.5 : neighbor ? 2 : 1.4}
+                        />
+                        <text
+                          x={node.x}
+                          y={node.y + node.r + 14}
+                          textAnchor="middle"
+                          fontSize={node.kind === 'category' ? '12' : '11'}
+                          fontWeight={active || node.kind === 'category' ? 600 : 500}
+                          fill="var(--text-heading)"
+                          className="pointer-events-none"
+                        >
+                          {node.label}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+
+              <div className="lg:col-span-4 rounded-2xl surface-secondary p-5 sm:p-6 flex flex-col justify-between">
+                {activeNode ? (
+                  <div>
+                    <p className="text-xs text-[var(--text-muted)] capitalize">
+                      <span>{activeNode.category}</span>
+                      <span className="mx-1.5" aria-hidden="true">·</span>
+                      <span>{activeNode.kind}</span>
+                    </p>
+                    <h3 className="mt-1.5 font-editorial text-xl font-semibold text-[var(--text-heading)] leading-snug">
+                      {activeNode.fullText}
+                    </h3>
+
+                    {connectedNeighbors.length > 0 && (
+                      <div className="mt-5">
+                        <p className="text-xs text-[var(--text-muted)] mb-2">Connected</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {connectedNeighbors.map((n) => (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={() => setSelectedId(n.id)}
+                              className="px-2.5 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-hairline)] hover:border-[var(--accent-primary)] text-xs font-medium text-[var(--text-heading)] transition-colors cursor-pointer text-left"
+                            >
+                              {n.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-sm text-[var(--text-muted)]">Select a node to inspect it.</p>
+                )}
+
+                {linkedExp && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenExperience(linkedExp)}
+                    className="mt-6 w-full inline-flex items-center justify-between px-4 py-2.5 rounded-xl bg-[var(--accent-primary)] hover:opacity-95 text-white dark:text-[#0B1220] text-xs font-semibold transition-opacity cursor-pointer"
+                  >
+                    <span className="truncate pr-2">Open “{linkedExp.title}”</span>
+                    <ArrowUpRight className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
           )}
-        </div>
-      </div>
+        </>
+      )}
     </section>
   );
 }

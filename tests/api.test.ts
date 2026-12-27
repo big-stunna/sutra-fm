@@ -13,6 +13,7 @@ const LESSON = {
   linkedin: 'li', x: 'x',
 };
 const calls: string[] = [];
+const ttsCalls: { text: string; speaker: string; model: string; language_code: string }[] = [];
 let fail: number | null = null;
 let fake: Server, app: Server, url = '', fakeUrl = '';
 
@@ -44,6 +45,7 @@ before(async () => {
     }
     if (path === '/text-to-speech') {
       assert.ok(b.text.length <= 2500 && b.language_code && b.speaker);
+      ttsCalls.push({ text: b.text, speaker: b.speaker, model: b.model, language_code: b.language_code });
       if (b.model === 'bulbul:v4-flash' && b.speaker === 'shubh') return send(400, {});
       return send(200, { request_id: 'r', audios: [Buffer.from(b.model).toString('base64')] });
     }
@@ -126,12 +128,52 @@ test('provider errors become readable and never leak the key', async () => {
   fail = null;
 });
 
+test('two-host speak alternates simran/ishita and shubh_enhi_ads on bulbul:v4-flash', async () => {
+  ttsCalls.length = 0;
+  const script = 'Host A: Welcome to the session.\nHost B: Thanks for tuning in today.';
+  const en = await post('/api/speak', { text: script, language: 'English' });
+  assert.equal(en.status, 200);
+  assert.ok(en.body.audio);
+  assert.deepEqual(
+    ttsCalls.map((c) => ({ speaker: c.speaker, model: c.model, text: c.text })),
+    [
+      { speaker: 'simran_en_customer', model: 'bulbul:v4-flash', text: 'Welcome to the session.' },
+      { speaker: 'shubh_enhi_ads', model: 'bulbul:v4-flash', text: 'Thanks for tuning in today.' },
+    ],
+  );
+
+  ttsCalls.length = 0;
+  const hi = await post('/api/speak', { text: script, language: 'Hindi' });
+  assert.equal(hi.status, 200);
+  assert.deepEqual(
+    ttsCalls.map((c) => c.speaker),
+    ['ishita_hi_ads', 'shubh_enhi_ads'],
+  );
+});
+
+test('translate preserves Host A / Host B dialogue lines', async () => {
+  const { status, body } = await post('/api/translate', {
+    text: 'Host A: First point.\nHost B: Second point.',
+    language: 'Hindi',
+  });
+  assert.equal(status, 200);
+  assert.match(body.text, /^Host A: HI\(\d+\)\nHost B: HI\(\d+\)$/);
+});
+
 test('demo mode works with no key and calls nothing', async () => {
   process.env.SARVAM_API_KEY = '';
   calls.length = 0;
   const lesson = await post('/api/lesson', { text: 'Memory paging splits memory into frames of equal size. '.repeat(5), language: 'Tamil' });
   assert.equal(lesson.body.demo, true);
   assert.equal(lesson.body.quiz.length, 3);
+  const twoHost = await post('/api/lesson', {
+    text: 'First concept explains paging frames. Second concept covers page tables in detail.'.repeat(3),
+    language: 'English',
+    style: 'Two-Host Conversation',
+  });
+  assert.equal(twoHost.body.demo, true);
+  assert.match(twoHost.body.script, /^Host A: /);
+  assert.match(twoHost.body.script, /\nHost B: /);
   assert.equal((await post('/api/speak', { text: 'hi', language: 'Tamil' })).body.audio, null);
   assert.equal(calls.length, 0);
 });

@@ -8,6 +8,7 @@ import {
   FolderKanban,
   HelpCircle,
   Home,
+  Layers,
   LineChart,
   LogOut,
   Network,
@@ -34,6 +35,7 @@ export type UniverseTab =
   | 'following'
   | 'achievements'
   | 'knowledge-map'
+  | 'flashcards'
   | 'progress'
   | 'settings'
   | 'help';
@@ -75,6 +77,7 @@ const NAV_GROUPS: {
     items: [
       { id: 'achievements', label: 'Achievements', icon: Award },
       { id: 'knowledge-map', label: 'Knowledge Map', icon: Network },
+      { id: 'flashcards', label: 'Flashcards', icon: Layers },
       { id: 'progress', label: 'Progress', icon: TrendingUp },
     ],
   },

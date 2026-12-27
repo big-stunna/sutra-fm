@@ -180,7 +180,7 @@ export function InteractiveProductDemo() {
           </AnimatePresence>
 
           <p className="mt-6 pt-4 border-t border-[var(--border-hairline)] text-xs text-[var(--text-muted)]">
-            Interactive demo preview · Sample content shown locally
+            Illustration · Sample source excerpt shown locally
           </p>
         </div>
 
@@ -333,7 +333,7 @@ export function InteractiveProductDemo() {
           </div>
 
           <p className="mt-6 pt-4 border-t border-[var(--border-hairline)] text-xs text-[var(--text-muted)]">
-            Simulated output · Language preview: {langMeta.label} ({langMeta.nativeLabel})
+            Illustration · Simulated player preview (no audio) · {langMeta.label} ({langMeta.nativeLabel})
           </p>
         </div>
       </div>

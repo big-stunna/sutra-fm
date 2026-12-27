@@ -202,7 +202,7 @@ export function ScrollStorySection() {
                 <div className="flex items-center justify-between text-xs text-[var(--text-muted)] mb-4">
                   <span className="inline-flex items-center gap-1.5 text-[var(--accent-primary)] font-medium">
                     <Headphones className="w-3.5 h-3.5" />
-                    Audio learning experience
+                    Illustration · Audio learning experience
                   </span>
                   <span className="font-mono font-tabular">2:18 · EN / HI / GU / TA</span>
                 </div>

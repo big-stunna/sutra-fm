@@ -16,7 +16,7 @@ interface CreateExperienceModalProps {
   onExperienceReady: (experience: UniverseExperience) => void;
 }
 
-const ACCEPTED_EXTENSIONS = ['.pdf', '.txt', '.md'];
+const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.pptx', '.txt', '.md'];
 const MAX_SIZE_BYTES = 25 * 1024 * 1024;
 const MAX_SCAN_BYTES = 4 * 1024 * 1024;
 const MAX_SCAN_PAGES = 10;
@@ -26,6 +26,7 @@ const EXPERIENCE_STYLES = [
   { id: 'Deep Concept', duration: '~3 min' },
   { id: 'Exam Revision', duration: '~2 min' },
   { id: 'Story Narrative', duration: '~2.5 min' },
+  { id: 'Two-Host Conversation', duration: '~2.5 min' },
 ];
 const PROCESSING_STAGES = [
   'Reading your content',
@@ -47,7 +48,7 @@ function toExperience(
     title: lesson.title,
     sourceLabel: meta.source,
     description: `${meta.style} in ${meta.language}, made from ${meta.source}.${lesson.truncated ? ' Only the first part of the document was used.' : ''}`,
-    contentType: 'Study Notes',
+    contentType: meta.source.toLowerCase().endsWith('.pptx') ? 'Presentation' : 'Study Notes',
     category: meta.category,
     language: meta.language,
     durationSeconds: seconds,
@@ -118,7 +119,7 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
   const validateFile = (candidate: File) => {
     const lower = candidate.name.toLowerCase();
     if (!ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
-      setError('Please upload a PDF, TXT or MD file.');
+      setError('Please upload a PDF, DOCX, PPTX, TXT or MD file.');
       return;
     }
     if (candidate.size > MAX_SIZE_BYTES) {
@@ -255,8 +256,8 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
                     <div className="w-12 h-12 rounded-2xl surface-card text-[var(--accent-primary)] flex items-center justify-center mx-auto mb-3 soft-elevation">
                       <Upload className="w-5 h-5" />
                     </div>
-                    <p className="text-sm font-semibold text-[var(--text-heading)]">Drop a chapter, paper or lecture notes</p>
-                    <p className="mt-1 text-xs text-[var(--text-muted)]">PDF, TXT or MD. Scanned PDFs: up to 10 pages and 4 MB.</p>
+                    <p className="text-sm font-semibold text-[var(--text-heading)]">Drop a chapter, paper, slides or lecture notes</p>
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">PDF, DOCX, PPTX, TXT or MD. Scanned PDFs: up to 10 pages and 4 MB.</p>
                   </motion.div>
                 ) : (
                   <div className="rounded-2xl surface-secondary p-4 flex items-center justify-between gap-4">
@@ -298,7 +299,7 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
                     <span className="text-xs font-medium text-[var(--text-heading)]">Experience style</span>
                     <span className="font-mono font-tabular text-xs text-[var(--text-muted)]">Estimated: {activeStyleMeta.duration}</span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     {EXPERIENCE_STYLES.map((item) => (
                       <button
                         key={item.id}
