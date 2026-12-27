@@ -1,20 +1,32 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Sutra.fm
 
-# Run and deploy your AI Studio app
+Turns a PDF or pasted text into a spoken lesson with a transcript, takeaways, a 3-question quiz and a social post, in English, Hindi, Gujarati, Tamil or Hinglish.
 
-This contains everything you need to run your app locally.
+## Run
+```bash
+bun install
+bun run dev        # http://localhost:3000, demo mode without a key
+bun run test       # backend tests against a fake Sarvam
+```
 
-View your app in AI Studio: https://ai.studio/apps/98c27ffa-45e8-4ae6-a6f8-42eda79c9fc5
+## Go live
+```bash
+cp .env.example .env   # then paste your key after SARVAM_API_KEY=
+```
+Restart `bun run dev`. On Vercel, add `SARVAM_API_KEY` under Project → Settings → Environment Variables and redeploy.
 
-## Run Locally
+## Pipeline
+```
+text PDF / paste ── read in the browser (no credits)
+scanned PDF ─────── Sarvam Document AI
+      → sarvam-105b (script, quiz, takeaways, posts)
+      → Mayura (script translation)
+      → Bulbul (MP3; v4-flash, v3 for Gujarati and Tamil)
+```
+All Sarvam calls are in `server/sarvam.ts`. The key stays on the server.
 
-**Prerequisites:**  Node.js
-
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+## Limits
+- One document: the first 16,000 characters. Scans: 10 pages, 4 MB.
+- Lessons are stored in the browser, not in an account. Sign-in is a demo.
+- XP, streaks, weekly charts and the built-in library are sample data.
+- The rate limit is per server instance, not a spending cap.

@@ -1,40 +1,63 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { CheckCircle2, Moon, RotateCcw, Sun } from 'lucide-react';
 import { LearningProvider, useLearning } from '../context/LearningContext';
+import { useCommunity } from '../context/CommunityContext';
 import { useDemoAuth } from '../context/DemoAuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { useToast } from '../context/ToastContext';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../data/demoExperiences';
 import { LEVELS, type UniverseExperience } from '../data/learningUniverse';
 import { Sidebar, type UniverseTab } from '../components/dashboard/Sidebar';
 import { Topbar } from '../components/dashboard/Topbar';
 import { WelcomeHero } from '../components/dashboard/WelcomeHero';
+import { LearningOverview } from '../components/dashboard/LearningOverview';
 import { DailyQuest } from '../components/dashboard/DailyQuest';
 import { ExperienceCarousel } from '../components/dashboard/ExperienceCarousel';
 import { KnowledgeConstellation } from '../components/dashboard/KnowledgeConstellation';
 import { KnowledgeCollection } from '../components/dashboard/KnowledgeCollection';
 import { WeeklyActivity } from '../components/dashboard/WeeklyActivity';
+import { CommunityPreview } from '../components/dashboard/CommunityPreview';
+import { CommunityView, type CommunityMode } from '../components/dashboard/CommunityView';
 import { AchievementGrid } from '../components/dashboard/AchievementGrid';
 import { ExploreView } from '../components/dashboard/ExploreView';
 import { LibraryView } from '../components/dashboard/LibraryView';
 import { MyLearningView } from '../components/dashboard/MyLearningView';
 import { CreateExperienceModal } from '../components/dashboard/CreateExperienceModal';
+import { PublishModal } from '../components/dashboard/PublishModal';
 import { ExperiencePlayer } from '../components/dashboard/ExperiencePlayer';
 import { CelebrationOverlay } from '../components/dashboard/CelebrationOverlay';
 import { Button } from '../components/Button';
 
-function DashboardWorkspace() {
+interface DashboardProps {
+  initialTab?: UniverseTab;
+}
+
+function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
   const { user, updatePreferredLanguage } = useDemoAuth();
   const { theme, setTheme } = useTheme();
+  const { showToast } = useToast();
   const { allExperiences, state, levelInfo, markLanguageExplored, resetDemoProgress } = useLearning();
+  const { resetCommunityDemo } = useCommunity();
 
-  const [activeTab, setActiveTab] = useState<UniverseTab>('home');
+  const [activeTab, setActiveTab] = useState<UniverseTab>(initialTab);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [publishPrefill, setPublishPrefill] = useState<{ title: string; expId?: string }>({ title: '' });
   const [activeExperience, setActiveExperience] = useState<UniverseExperience | null>(null);
   const [settingsSaved, setSettingsSaved] = useState('');
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  const openPublish = (title = '', expId?: string) => {
+    setPublishPrefill({ title, expId });
+    setPublishOpen(true);
+  };
 
   const handleGlobalSearch = (q: string) => {
     setSearchQuery(q);
@@ -55,7 +78,25 @@ function DashboardWorkspace() {
     return (rec?.progress ?? e.initialProgress) > 0 || e.id.startsWith('up-');
   });
 
-  const discoveryExperiences = allExperiences.filter((e) => e.trending || e.featured);
+  const isCommunityTab =
+    activeTab === 'community' ||
+    activeTab === 'research' ||
+    activeTab === 'collections' ||
+    activeTab === 'following';
+
+  const communityMode: CommunityMode =
+    activeTab === 'research'
+      ? 'research'
+      : activeTab === 'collections'
+        ? 'collections'
+        : activeTab === 'following'
+          ? 'following'
+          : 'feed';
+
+  const handleCommunityModeChange = (mode: CommunityMode) => {
+    if (mode === 'feed') setActiveTab('community');
+    else setActiveTab(mode);
+  };
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-main)] flex theme-smooth">
@@ -74,10 +115,11 @@ function DashboardWorkspace() {
           searchQuery={searchQuery}
           onSearchChange={handleGlobalSearch}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenPublish={() => openPublish()}
           onNavigateTab={setActiveTab}
         />
 
-        <main className="flex-1 w-full max-w-[1320px] mx-auto px-4 sm:px-8 py-7 sm:py-9">
+        <main className="flex-1 w-full max-w-[1320px] mx-auto px-4 sm:px-8 py-7 sm:py-10">
           <AnimatePresence mode="wait">
             {activeTab === 'home' && (
               <motion.div
@@ -86,34 +128,36 @@ function DashboardWorkspace() {
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.24 }}
-                className="space-y-10"
+                className="space-y-12"
               >
                 <WelcomeHero
                   onOpenCreate={() => setCreateOpen(true)}
                   onStartDailyQuest={handleScrollToQuest}
+                  onOpenPublish={() => openPublish()}
                 />
 
-                <DailyQuest />
+                <LearningOverview />
 
                 <ExperienceCarousel
-                  title="Pick up where your curiosity left off."
-                  subtitle="Research papers, lecture notes, book chapters, and essays transformed into concise audio."
+                  title="Continue learning"
+                  subtitle="Recently played research papers, lecture notes, book chapters, and audio briefings."
                   experiences={continueExperiences}
                   onOpenExperience={setActiveExperience}
                 />
 
+                <DailyQuest />
+
                 <KnowledgeConstellation onOpenExperience={setActiveExperience} />
 
-                <ExperienceCarousel
-                  title="Where curiosity takes you next."
-                  subtitle="Handpicked ideas across science, engineering, history, design, and psychology."
-                  experiences={discoveryExperiences}
-                  onOpenExperience={setActiveExperience}
-                />
+                <WeeklyActivity />
 
                 <KnowledgeCollection onRevisit={setActiveExperience} compact />
 
-                <WeeklyActivity />
+                <CommunityPreview
+                  onOpenFullCommunity={(tab) => setActiveTab(tab ?? 'community')}
+                  onOpenPublish={() => openPublish()}
+                  onOpenExperience={setActiveExperience}
+                />
 
                 <AchievementGrid compact />
               </motion.div>
@@ -127,22 +171,48 @@ function DashboardWorkspace() {
 
             {activeTab === 'library' && (
               <motion.div key="tab-library" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }}>
-                <LibraryView globalSearch={searchQuery} onOpenExperience={setActiveExperience} onOpenCreate={() => setCreateOpen(true)} />
+                <LibraryView
+                  globalSearch={searchQuery}
+                  onOpenExperience={setActiveExperience}
+                  onOpenCreate={() => setCreateOpen(true)}
+                />
               </motion.div>
             )}
 
-            {activeTab === 'learning' && (
-              <motion.div key="tab-learning" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }}>
+            {(activeTab === 'learning' || activeTab === 'progress') && (
+              <motion.div key="tab-learning" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} className="space-y-10">
+                <LearningOverview />
                 <MyLearningView onOpenExperience={setActiveExperience} />
+              </motion.div>
+            )}
+
+            {isCommunityTab && (
+              <motion.div key={`tab-${activeTab}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }}>
+                <CommunityView
+                  mode={communityMode}
+                  globalSearch={searchQuery}
+                  onModeChange={handleCommunityModeChange}
+                  onOpenPublish={() => openPublish()}
+                  onOpenExperience={setActiveExperience}
+                />
+              </motion.div>
+            )}
+
+            {activeTab === 'knowledge-map' && (
+              <motion.div key="tab-kmap" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} className="space-y-10">
+                <KnowledgeConstellation onOpenExperience={setActiveExperience} expanded />
+                <KnowledgeCollection onRevisit={setActiveExperience} />
               </motion.div>
             )}
 
             {activeTab === 'achievements' && (
               <motion.div key="tab-achievements" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} className="space-y-8">
                 <div>
-                  <p className="text-xs font-medium text-[var(--accent-primary)] mb-1.5">Growth ladder</p>
+                  <p className="text-xs font-medium text-[var(--accent-primary)] mb-1.5">Milestones & growth</p>
                   <h1 className="font-editorial text-3xl sm:text-4xl font-semibold text-[var(--text-heading)]">Achievements & Levels</h1>
-                  <p className="mt-1.5 text-sm text-[var(--text-muted)]">Earn XP for consistent listening, completing quizzes, and revisiting saved ideas.</p>
+                  <p className="mt-1.5 text-sm text-[var(--text-muted)]">
+                    Click any badge to preview and share your milestone card with the community or on social platforms.
+                  </p>
                 </div>
 
                 <section className="surface-card rounded-3xl p-6 soft-elevation">
@@ -185,7 +255,7 @@ function DashboardWorkspace() {
               <motion.div key="tab-settings" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} className="max-w-2xl space-y-6">
                 <div>
                   <h1 className="font-editorial text-3xl sm:text-4xl font-semibold text-[var(--text-heading)]">Settings</h1>
-                  <p className="mt-1.5 text-sm text-[var(--text-muted)]">Customize appearance, default language, and local demo progress.</p>
+                  <p className="mt-1.5 text-sm text-[var(--text-muted)]">Customize appearance, default language, and local demo data.</p>
                 </div>
 
                 <div className="surface-card rounded-3xl p-6 sm:p-7 space-y-6 soft-elevation">
@@ -264,15 +334,15 @@ function DashboardWorkspace() {
                   <div className="pt-5 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <p className="text-sm font-semibold text-[var(--text-heading)]">Reset demo progress</p>
-                      <p className="text-xs text-[var(--text-muted)]">Restore quests, XP, and sample uploads to defaults.</p>
+                      <p className="text-xs text-[var(--text-muted)]">Restore quests, XP, community follows, and sample publications.</p>
                     </div>
                     <Button
                       variant="secondary"
                       size="sm"
                       onClick={() => {
                         resetDemoProgress();
-                        setSettingsSaved('Demo progress reset.');
-                        window.setTimeout(() => setSettingsSaved(''), 2200);
+                        resetCommunityDemo();
+                        showToast('Demo progress and community state reset.');
                       }}
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
@@ -290,13 +360,13 @@ function DashboardWorkspace() {
                   <div>
                     <h2 className="font-semibold text-[var(--text-heading)]">What works right now?</h2>
                     <p className="text-[var(--text-muted)] mt-1">
-                      Light & dark themes, scroll-driven storytelling, the interactive Knowledge Constellation, multi-format exploration, file staging, simulated audio playback across five Indian languages, 3-question quizzes, XP rewards, and local progress persistence.
+                      Light and dark themes persisted across routes, interactive learning overview rings, daily quests, the Knowledge Constellation with concept detail traversal, weekly analytics across minutes/episodes/quizzes, Sutra Community feed with follows/saves/reactions, resource publishing with visibility and permission settings, shareable milestone cards, and audio lessons with quizzes in five Indian languages.
                     </p>
                   </div>
                   <div className="pt-4 border-t border-[var(--border-hairline)]">
-                    <h2 className="font-semibold text-[var(--text-heading)]">What connects next?</h2>
+                    <h2 className="font-semibold text-[var(--text-heading)]">Backend readiness</h2>
                     <p className="text-[var(--text-muted)] mt-1">
-                      Live document extraction, Sarvam 105B summarization, Mayura language adaptation, Bulbul speech synthesis, and cloud account syncing.
+                      All state uses clean React contexts persisted in local browser storage so live API endpoints, document extraction, speech synthesis, and account syncing can plug in cleanly later.
                     </p>
                   </div>
                 </div>
@@ -313,17 +383,31 @@ function DashboardWorkspace() {
         onExperienceReady={(created) => setActiveExperience(created)}
       />
 
-      <ExperiencePlayer experience={activeExperience} onClose={() => setActiveExperience(null)} />
+      <PublishModal
+        open={publishOpen}
+        onClose={() => setPublishOpen(false)}
+        defaultTitle={publishPrefill.title}
+        defaultLinkedExperienceId={publishPrefill.expId}
+      />
+
+      <ExperiencePlayer
+        experience={activeExperience}
+        onClose={() => setActiveExperience(null)}
+        onPublishExperience={(exp) => {
+          setActiveExperience(null);
+          openPublish(exp.title, exp.id);
+        }}
+      />
 
       <CelebrationOverlay />
     </div>
   );
 }
 
-export function Dashboard() {
+export function Dashboard({ initialTab = 'home' }: DashboardProps) {
   return (
     <LearningProvider>
-      <DashboardWorkspace />
+      <DashboardWorkspace initialTab={initialTab} />
     </LearningProvider>
   );
 }

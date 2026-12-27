@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { createLesson, getStatus, parseScanned, synthesize, type LessonResponse } from '../../lib/api';
+import { extractText } from '../../lib/extract';
+import { saveAudio } from '../../lib/audioStore';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AlertCircle, Check, FileText, RefreshCw, Trash2, Upload, X } from 'lucide-react';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../../data/demoExperiences';
@@ -13,8 +16,11 @@ interface CreateExperienceModalProps {
   onExperienceReady: (experience: UniverseExperience) => void;
 }
 
-const ACCEPTED_EXTENSIONS = ['.pdf', '.txt', '.md', '.doc', '.docx', '.ppt', '.pptx'];
+const ACCEPTED_EXTENSIONS = ['.pdf', '.txt', '.md'];
 const MAX_SIZE_BYTES = 25 * 1024 * 1024;
+const MAX_SCAN_BYTES = 4 * 1024 * 1024;
+const MAX_SCAN_PAGES = 10;
+const MIN_CHARS = 200;
 const EXPERIENCE_STYLES = [
   { id: 'Concise Briefing', duration: '~2 min' },
   { id: 'Deep Concept', duration: '~3 min' },
@@ -23,10 +29,46 @@ const EXPERIENCE_STYLES = [
 ];
 const PROCESSING_STAGES = [
   'Reading your content',
-  'Understanding the ideas',
-  'Adapting the language',
-  'Preparing your audio experience',
+  'Writing the lesson and quiz',
+  'Generating the audio',
 ];
+
+function toExperience(
+  lesson: LessonResponse,
+  meta: { source: string; language: SupportedLanguage; category: KnowledgeCategory; style: string },
+): UniverseExperience {
+  const id = `up-${Date.now()}`;
+  // Spoken pace is roughly 2.4 words a second; the player uses the real length once audio loads.
+  const seconds = Math.max(8, Math.round(lesson.script.split(/\s+/).length / 2.4));
+  const transcripts = { English: '', Hindi: '', Gujarati: '', Tamil: '', Hinglish: '' };
+  transcripts[meta.language] = lesson.script;
+  return {
+    id,
+    title: lesson.title,
+    sourceLabel: meta.source,
+    description: `${meta.style} in ${meta.language}, made from ${meta.source}.${lesson.truncated ? ' Only the first part of the document was used.' : ''}`,
+    contentType: 'Study Notes',
+    category: meta.category,
+    language: meta.language,
+    durationSeconds: seconds,
+    durationLabel: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`,
+    lastAccessed: new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
+    initialProgress: 0,
+    coverVariant: 'notebook',
+    coverAccent: '#3478F6',
+    takeaways: lesson.takeaways.map((text, i) => ({
+      id: `tk-${id}-${i}`,
+      experienceId: id,
+      text,
+      sourceTitle: lesson.title,
+      category: meta.category,
+      savedDate: 'Today',
+    })),
+    transcripts,
+    quiz: lesson.quiz.map((q, i) => ({ id: `q-${id}-${i}`, ...q })),
+    socialPosts: { linkedin: lesson.linkedin, x: lesson.x },
+  };
+}
 
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -36,7 +78,11 @@ function formatSize(bytes: number) {
 
 export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperienceReady }: CreateExperienceModalProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const { addUploadedExperience, markLanguageExplored } = useLearning();
+  const { addExperience, markLanguageExplored } = useLearning();
+  const abortRef = useRef<AbortController | null>(null);
+  const [mode, setMode] = useState<'file' | 'text'>('file');
+  const [pasted, setPasted] = useState('');
+  const [live, setLive] = useState<boolean | null>(null);
 
   const [isDragging, setIsDragging] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -53,8 +99,12 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
       setPhase('configure');
       setStageIndex(0);
       setError('');
+      getStatus().then((s) => setLive(s.live)).catch(() => setLive(null));
     }
   }, [open, defaultLanguage]);
+
+  // Leaving the dashboard stops the work, so no further credits are spent.
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   useEffect(() => {
     if (!open) return;
@@ -68,11 +118,11 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
   const validateFile = (candidate: File) => {
     const lower = candidate.name.toLowerCase();
     if (!ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
-      setError('Please upload a PDF, DOC, DOCX, PPT, PPTX, TXT, or MD file.');
+      setError('Please upload a PDF, TXT or MD file.');
       return;
     }
     if (candidate.size > MAX_SIZE_BYTES) {
-      setError('File exceeds the 25 MB frontend preview limit.');
+      setError('That file is over 25 MB.');
       return;
     }
     setError('');
@@ -86,33 +136,65 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
     if (dropped) validateFile(dropped);
   };
 
-  const handleStart = () => {
-    if (!file) {
-      setError('Please select a document first.');
-      return;
+  const cancel = () => {
+    abortRef.current?.abort();
+    setPhase('configure');
+  };
+
+  const handleStart = async () => {
+    if (mode === 'file' && !file) return setError('Choose a file first.');
+    if (mode === 'text' && pasted.trim().length < MIN_CHARS) {
+      return setError(`Paste at least ${MIN_CHARS} characters so there is something to teach.`);
     }
     setError('');
     setPhase('processing');
     setStageIndex(0);
-    markLanguageExplored(language);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const { signal } = controller;
 
-    [1, 2, 3].forEach((nextStage, idx) => {
-      window.setTimeout(() => setStageIndex(nextStage), (idx + 1) * 650);
-    });
-
-    window.setTimeout(() => {
-      const created = addUploadedExperience({
-        fileName: file.name,
-        fileSize: formatSize(file.size),
+    try {
+      let text = pasted.trim();
+      if (mode === 'file' && file) {
+        const extracted = await extractText(file);
+        text = extracted.text;
+        if (extracted.scanned) {
+          if (file.size > MAX_SCAN_BYTES || extracted.pages > MAX_SCAN_PAGES) {
+            throw new Error(`This looks like a scan. Scans are limited to ${MAX_SCAN_PAGES} pages and 4 MB.`);
+          }
+          text = await parseScanned(file, language, signal);
+        }
+        if (text.length < MIN_CHARS) throw new Error('There is not enough readable text in this file.');
+      }
+      signal.throwIfAborted();
+      setStageIndex(1);
+      const lesson = await createLesson(text, language, style, signal);
+      const experience = toExperience(lesson, {
+        source: mode === 'file' && file ? file.name : 'pasted text',
         language,
-        style,
         category,
+        style,
       });
+      setStageIndex(2);
+      try {
+        await saveAudio(`${experience.id}:${language}`, await synthesize(lesson.script, language, signal));
+      } catch (e) {
+        if (signal.aborted) throw e;
+        // The lesson is already paid for: keep it and let the player retry the audio.
+      }
+      signal.throwIfAborted();
+      addExperience(experience);
+      markLanguageExplored(language);
       setFile(null);
+      setPasted('');
       setPhase('configure');
       onClose();
-      onExperienceReady(created);
-    }, 2800);
+      onExperienceReady(experience);
+    } catch (e) {
+      if (signal.aborted) return;
+      setPhase('configure');
+      setError(e instanceof Error ? e.message : 'Something went wrong. Try again.');
+    }
   };
 
   const activeStyleMeta = EXPERIENCE_STYLES.find((s) => s.id === style) ?? EXPERIENCE_STYLES[0];
@@ -133,7 +215,7 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
             <div className="px-6 sm:px-7 py-5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-4">
               <div>
                 <p className="text-xs font-medium text-[var(--accent-primary)]">Create Experience</p>
-                <h2 className="font-editorial text-2xl font-semibold text-[var(--text-heading)]">Turn any document into audio</h2>
+                <h2 className="font-editorial text-2xl font-semibold text-[var(--text-heading)]">Turn your notes into a lesson</h2>
               </div>
               {phase === 'configure' && (
                 <button type="button" onClick={onClose} aria-label="Close modal" className="w-9 h-9 rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-surface-secondary)] flex items-center justify-center cursor-pointer">
@@ -144,9 +226,19 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
 
             {phase === 'configure' ? (
               <div className="p-6 sm:p-7 space-y-6">
+                <div role="group" aria-label="Source" className="inline-flex gap-1 p-1 surface-secondary rounded-xl">
+                  {([['file', 'Upload a file'], ['text', 'Paste text']] as const).map(([id, label]) => (
+                    <button key={id} type="button" aria-pressed={mode === id} onClick={() => { setMode(id); setError(''); }} className={`px-3.5 py-1.5 text-sm font-medium rounded-lg cursor-pointer ${mode === id ? 'surface-card text-[var(--text-heading)]' : 'text-[var(--text-muted)]'}`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
                 <input ref={inputRef} type="file" accept={ACCEPTED_EXTENSIONS.join(',')} onChange={(e) => { const picked = e.target.files?.[0]; if (picked) validateFile(picked); e.target.value = ''; }} className="hidden" />
 
-                {!file ? (
+                {mode === 'text' ? (
+                  <textarea value={pasted} onChange={(e) => setPasted(e.target.value)} rows={7} aria-label="Text to learn from" placeholder="Paste notes, an article or a chapter here" className="w-full rounded-2xl p-4 text-sm leading-relaxed bg-[var(--bg-canvas)] border border-[var(--border-strong)] text-[var(--text-main)] resize-y" />
+                ) : !file ? (
                   <motion.div
                     role="button"
                     tabIndex={0}
@@ -163,8 +255,8 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
                     <div className="w-12 h-12 rounded-2xl surface-card text-[var(--accent-primary)] flex items-center justify-center mx-auto mb-3 soft-elevation">
                       <Upload className="w-5 h-5" />
                     </div>
-                    <p className="text-sm font-semibold text-[var(--text-heading)]">Drop a paper, lecture note, PDF, or slide deck</p>
-                    <p className="mt-1 text-xs text-[var(--text-muted)]">PDF, PPTX, DOCX, TXT, MD · Max 25 MB</p>
+                    <p className="text-sm font-semibold text-[var(--text-heading)]">Drop a chapter, paper or lecture notes</p>
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">PDF, TXT or MD. Scanned PDFs: up to 10 pages and 4 MB.</p>
                   </motion.div>
                 ) : (
                   <div className="rounded-2xl surface-secondary p-4 flex items-center justify-between gap-4">
@@ -174,7 +266,7 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
                       </span>
                       <div className="min-w-0">
                         <p className="text-sm font-semibold text-[var(--text-heading)] truncate">{file.name}</p>
-                        <p className="font-mono font-tabular text-xs text-[var(--text-muted)]">{formatSize(file.size)} · Ready for demo staging</p>
+                        <p className="font-mono font-tabular text-xs text-[var(--text-muted)]">{formatSize(file.size)}</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -223,14 +315,14 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
                 </div>
 
                 <div className="pt-4 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <p className="text-xs text-[var(--text-muted)]">Frontend demo preview — no live AI processing request sent.</p>
-                  <Button onClick={handleStart}>Start creating</Button>
+                  <p className="text-xs text-[var(--text-muted)]">{live === false ? 'Demo mode: no Sarvam key yet, so lessons are samples built from your text.' : 'Lessons are generated by Sarvam AI and can contain mistakes.'}</p>
+                  <Button onClick={handleStart}>Create lesson</Button>
                 </div>
               </div>
             ) : (
               <div className="p-8 sm:p-10">
-                <p className="text-xs font-medium text-[var(--accent-primary)] mb-1">Simulated demo pipeline</p>
-                <h3 className="font-editorial text-2xl font-semibold text-[var(--text-heading)] mb-6">Preparing your learning preview...</h3>
+                <p className="text-xs font-medium text-[var(--accent-primary)] mb-1">{live === false ? 'Demo mode' : 'Sarvam AI'}</p>
+                <h3 className="font-editorial text-2xl font-semibold text-[var(--text-heading)] mb-6">Making your lesson</h3>
                 <div className="space-y-3.5">
                   {PROCESSING_STAGES.map((label, idx) => {
                     const done = idx < stageIndex;
@@ -255,6 +347,10 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
                       </motion.div>
                     );
                   })}
+                </div>
+                <div className="mt-6 flex items-center justify-between gap-3">
+                  <p className="text-xs text-[var(--text-muted)]">This can take a minute or two.</p>
+                  <button type="button" onClick={cancel} className="text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text-heading)] cursor-pointer">Cancel</button>
                 </div>
               </div>
             )}

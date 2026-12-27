@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { getStatus, synthesize, translateText } from '../../lib/api';
+import { loadAudio, saveAudio } from '../../lib/audioStore';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Bookmark, Check, CheckCircle2, Copy, Pause, Play, Volume2, VolumeX, X } from 'lucide-react';
+import { Bookmark, Check, CheckCircle2, Copy, Loader2, Pause, Play, Share2, Volume2, VolumeX, X } from 'lucide-react';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../../data/demoExperiences';
 import type { UniverseExperience } from '../../data/learningUniverse';
 import { useLearning } from '../../context/LearningContext';
@@ -10,6 +12,7 @@ import { Button } from '../Button';
 interface ExperiencePlayerProps {
   experience: UniverseExperience | null;
   onClose: () => void;
+  onPublishExperience?: (experience: UniverseExperience) => void;
 }
 
 function formatTime(seconds: number) {
@@ -17,7 +20,7 @@ function formatTime(seconds: number) {
   return `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`;
 }
 
-export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps) {
+export function ExperiencePlayer({ experience, onClose, onPublishExperience }: ExperiencePlayerProps) {
   const {
     state,
     markLanguageExplored,
@@ -26,6 +29,7 @@ export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps)
     completeQuiz,
     toggleSaveTakeaway,
     toggleBookmarkExperience,
+    setTranscript,
   } = useLearning();
 
   const [tab, setTab] = useState<'transcript' | 'takeaways' | 'quiz' | 'share'>('transcript');
@@ -39,6 +43,92 @@ export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps)
   const [quizSubmitted, setQuizSubmitted] = useState(false);
   const [sharePlatform, setSharePlatform] = useState<'linkedin' | 'x'>('linkedin');
   const [copied, setCopied] = useState(false);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [audioUrl, setAudioUrl] = useState('');
+  const [duration, setDuration] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [audioError, setAudioError] = useState('');
+  const [live, setLive] = useState<boolean | null>(null);
+  const audioKey = experience ? `${experience.id}:${language}` : '';
+  const keyRef = useRef(audioKey);
+  keyRef.current = audioKey;
+  // The open experience is a snapshot; translations are saved to the stored copy.
+  const stored = state.uploadedItems.find((item) => item.id === experience?.id);
+  const transcript = (stored ?? experience)?.transcripts[language] ?? '';
+
+  useEffect(() => {
+    getStatus().then((s) => setLive(s.live)).catch(() => setLive(null));
+  }, []);
+
+  useEffect(() => {
+    setAudioUrl('');
+    setDuration(0);
+    setIsPlaying(false);
+    setBusy(false);
+    setAudioError('');
+    if (!audioKey) return;
+    let current = true;
+    loadAudio(audioKey).then((blob) => {
+      if (current && blob) setAudioUrl(URL.createObjectURL(blob));
+    });
+    return () => { current = false; };
+  }, [audioKey]);
+
+  useEffect(() => () => { if (audioUrl) URL.revokeObjectURL(audioUrl); }, [audioUrl]);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.playbackRate = speed;
+    el.volume = volume / 100;
+    el.muted = muted;
+  }, [speed, volume, muted, audioUrl]);
+
+  const generateAudio = async () => {
+    if (!experience || busy) return;
+    const key = audioKey;
+    setBusy(true);
+    setAudioError('');
+    try {
+      let text = transcript;
+      if (!text) {
+        // Uploaded lessons are written in one language; others are translated on request.
+        text = await translateText((stored ?? experience).transcripts[experience.language], language);
+        setTranscript(experience.id, language, text);
+      }
+      const blob = await synthesize(text, language);
+      await saveAudio(key, blob);
+      if (keyRef.current === key) setAudioUrl(URL.createObjectURL(blob));
+    } catch (e) {
+      if (keyRef.current === key) setAudioError(e instanceof Error ? e.message : 'Could not generate audio.');
+    } finally {
+      if (keyRef.current === key) setBusy(false);
+    }
+  };
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!audioUrl || !el) return void generateAudio();
+    if (el.paused) void el.play().catch(() => setAudioError('This audio could not be played.'));
+    else el.pause();
+  };
+
+  const total = duration || experience?.durationSeconds || 0;
+
+  const seek = (seconds: number) => {
+    setElapsed(seconds);
+    if (audioRef.current && audioUrl) audioRef.current.currentTime = seconds;
+  };
+
+  const handleLoaded = () => {
+    const el = audioRef.current;
+    if (!el || !experience || !Number.isFinite(el.duration)) return;
+    setDuration(el.duration);
+    const pct = state.records[experience.id]?.progress ?? experience.initialProgress;
+    el.currentTime = pct >= 100 ? 0 : (pct / 100) * el.duration;
+    el.playbackRate = speed;
+    setElapsed(el.currentTime);
+  };
 
   useEffect(() => {
     if (!experience) return;
@@ -60,23 +150,6 @@ export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps)
     return () => window.removeEventListener('keydown', onKey);
   }, [experience, onClose]);
 
-  useEffect(() => {
-    if (!isPlaying || !experience) return;
-    const timer = window.setInterval(() => {
-      setElapsed((prev) => {
-        const next = prev + speed;
-        if (next >= experience.durationSeconds) {
-          setIsPlaying(false);
-          completeExperience(experience.id);
-          return experience.durationSeconds;
-        }
-        updateExperienceProgress(experience.id, (next / experience.durationSeconds) * 100);
-        return next;
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isPlaying, speed, experience, completeExperience, updateExperienceProgress]);
-
   const waveHeights = useMemo(
     () => [24, 46, 32, 74, 88, 52, 38, 82, 92, 60, 44, 78, 64, 36, 70, 86, 48, 30, 62, 76, 44, 34, 68, 56, 42, 82, 54, 36],
     []
@@ -84,7 +157,7 @@ export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps)
 
   if (!experience) return null;
 
-  const progressRatio = experience.durationSeconds > 0 ? elapsed / experience.durationSeconds : 0;
+  const progressRatio = total > 0 ? elapsed / total : 0;
   const record = state.records[experience.id];
   const isSavedExperience = state.bookmarkedExperienceIds.includes(experience.id);
   const score = experience.quiz.filter((q) => answers[q.id] === q.correctIndex).length;
@@ -120,6 +193,17 @@ export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps)
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {onPublishExperience && (
+                <button
+                  type="button"
+                  onClick={() => onPublishExperience(experience)}
+                  aria-label="Publish experience to community"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 h-9 rounded-xl surface-card text-xs font-medium text-[var(--text-heading)] hover:border-[var(--accent-primary)] transition-colors cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                  Publish
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => toggleBookmarkExperience(experience.id)}
@@ -136,6 +220,22 @@ export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps)
             </div>
           </div>
 
+          <audio
+            ref={audioRef}
+            src={audioUrl || undefined}
+            preload="metadata"
+            onLoadedMetadata={handleLoaded}
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onTimeUpdate={(e) => {
+              const t = e.currentTarget.currentTime;
+              setElapsed(t);
+              // A placeholder tone must not count as listening to the lesson.
+              if (live && total > 0 && !e.currentTarget.paused) updateExperienceProgress(experience.id, (t / total) * 100);
+            }}
+            onEnded={() => { setIsPlaying(false); if (live) completeExperience(experience.id); }}
+          />
+
           <div className="p-5 sm:p-7 space-y-6">
             <div className="surface-card rounded-2xl p-5 sm:p-6 soft-elevation">
               <div className="flex flex-col sm:flex-row gap-5 items-start sm:items-center">
@@ -146,11 +246,12 @@ export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps)
                     <motion.button
                       type="button"
                       whileTap={{ scale: 0.94 }}
-                      onClick={() => setIsPlaying((p) => !p)}
-                      aria-label={isPlaying ? 'Pause simulated audio' : 'Play simulated audio'}
-                      className="w-12 h-12 rounded-full bg-[var(--accent-primary)] text-white dark:text-[#0B1220] flex items-center justify-center shrink-0 cursor-pointer"
+                      onClick={togglePlay}
+                      disabled={busy}
+                      aria-label={busy ? 'Generating audio' : isPlaying ? 'Pause' : audioUrl ? 'Play' : 'Generate audio'}
+                      className="w-12 h-12 rounded-full bg-[var(--accent-primary)] text-white dark:text-[#0B1220] flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                     >
-                      {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
+                      {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
                     </motion.button>
 
                     <div className="flex-1 min-w-0">
@@ -170,8 +271,8 @@ export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps)
                       </div>
                       <div className="mt-1.5 flex items-center gap-3">
                         <span className="font-mono font-tabular text-[11px] text-[var(--text-muted)]">{formatTime(elapsed)}</span>
-                        <input type="range" min={0} max={experience.durationSeconds} value={elapsed} onChange={(e) => setElapsed(Number(e.target.value))} aria-label="Seek timeline" className="w-full h-1.5 accent-[var(--accent-primary)] cursor-pointer" />
-                        <span className="font-mono font-tabular text-[11px] text-[var(--text-muted)]">{formatTime(experience.durationSeconds)}</span>
+                        <input type="range" min={0} max={total} value={elapsed} disabled={!audioUrl} onChange={(e) => seek(Number(e.target.value))} aria-label="Seek timeline" className="w-full h-1.5 accent-[var(--accent-primary)] cursor-pointer" />
+                        <span className="font-mono font-tabular text-[11px] text-[var(--text-muted)]">{formatTime(total)}</span>
                       </div>
                     </div>
                   </div>
@@ -217,7 +318,7 @@ export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps)
                     </button>
                   ))}
                 </div>
-                <span className="text-[11px] text-[var(--text-muted)]">Simulated preview · No live audio generated</span>
+                <span className="text-[11px] text-[var(--text-muted)]">{audioError ? <span role="alert" className="text-red-500">{audioError}</span> : busy ? 'Generating audio…' : live === false ? 'Demo mode: audio is a placeholder tone, not a voice' : audioUrl ? 'Voice by Sarvam Bulbul' : 'Press play to generate audio (uses credits)'}</span>
               </div>
             </div>
 
@@ -237,7 +338,7 @@ export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps)
             {tab === 'transcript' && (
               <div className="surface-card rounded-2xl p-6">
                 <p className="text-xs text-[var(--accent-primary)] font-medium mb-2">Readable transcript · {language}</p>
-                <p className="text-[15px] sm:text-base leading-[1.8] text-[var(--text-main)]">{experience.transcripts[language]}</p>
+                <p className="text-[15px] sm:text-base leading-[1.8] text-[var(--text-main)]">{transcript || `Press play to translate this lesson into ${language}.`}</p>
               </div>
             )}
 
@@ -277,7 +378,7 @@ export function ExperiencePlayer({ experience, onClose }: ExperiencePlayerProps)
                             else if (quizSubmitted && isCorrect) cls = 'bg-[var(--accent-success)]/12 border-[var(--accent-success)]/60 text-[var(--text-main)]';
                           }
                           return (
-                            <button key={opt} type="button" onClick={() => !quizSubmitted && setAnswers((prev) => ({ ...prev, [q.id]: optIdx }))} className={`w-full text-left px-4 py-2.5 rounded-xl border text-sm flex items-start justify-between gap-3 cursor-pointer ${cls}`}>
+                            <button key={opt} type="button" onClick={() => !quizSubmitted && picked === undefined && setAnswers((prev) => ({ ...prev, [q.id]: optIdx }))} className={`w-full text-left px-4 py-2.5 rounded-xl border text-sm flex items-start justify-between gap-3 cursor-pointer ${cls}`}>
                               <span>{opt}</span>
                               {quizSubmitted && isCorrect && <Check className="w-4 h-4 text-[var(--accent-success)] shrink-0 mt-0.5" />}
                             </button>

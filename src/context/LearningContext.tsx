@@ -7,7 +7,6 @@ import {
   LEVELS,
   UNIVERSE_EXPERIENCES,
   WEEKLY_ACTIVITY_TEMPLATE,
-  type ContentType,
   type KnowledgeCategory,
   type LevelDefinition,
   type UniverseExperience,
@@ -27,18 +26,6 @@ export interface ActivityEntry {
   label: string;
   xp: number;
   timestamp: string;
-}
-
-export interface UploadedExperienceMeta {
-  id: string;
-  title: string;
-  fileName: string;
-  fileSize: string;
-  language: SupportedLanguage;
-  category: KnowledgeCategory;
-  style: string;
-  createdAt: string;
-  durationLabel: string;
 }
 
 export interface CelebrationEvent {
@@ -64,11 +51,11 @@ interface PersistedLearningState {
   bookmarkedExperienceIds: string[];
   languagesExplored: SupportedLanguage[];
   unlockedAchievementIds: string[];
-  uploadedItems: UploadedExperienceMeta[];
+  uploadedItems: UniverseExperience[];
   activityLog: ActivityEntry[];
 }
 
-const STORAGE_KEY = 'sutra_fm_learning_universe_v1';
+const STORAGE_KEY = 'sutra_fm_learning_universe_v2';
 
 function buildInitialState(): PersistedLearningState {
   const initialRecords: Record<string, ExperienceRecord> = {};
@@ -108,19 +95,7 @@ function buildInitialState(): PersistedLearningState {
     bookmarkedExperienceIds: initialBookmarked,
     languagesExplored: ['English', 'Hindi'],
     unlockedAchievementIds: ['first-listen', 'seven-day-streak', 'quiz-champion'],
-    uploadedItems: [
-      {
-        id: 'up-sample-1',
-        title: 'Operating Systems — Memory Paging Notes',
-        fileName: 'os-memory-paging.pdf',
-        fileSize: '1.8 MB',
-        language: 'Hinglish',
-        category: 'Engineering',
-        style: 'Exam Revision',
-        createdAt: '2 days ago',
-        durationLabel: '2:12',
-      },
-    ],
+    uploadedItems: [],
     activityLog: [
       { id: 'act-1', label: 'Finished “The Art of Deep Work”', xp: 20, timestamp: 'Yesterday' },
       { id: 'act-2', label: 'Completed 3/3 quiz on “The Art of Deep Work”', xp: 15, timestamp: 'Yesterday' },
@@ -185,13 +160,9 @@ interface LearningContextValue {
   toggleBookmarkExperience: (experienceId: string) => void;
   markIdeaRevisited: (label: string) => void;
   completeQuestManually: (questId: 'quest-listen' | 'quest-quiz' | 'quest-revisit') => void;
-  addUploadedExperience: (payload: {
-    fileName: string;
-    fileSize: string;
-    language: SupportedLanguage;
-    style: string;
-    category: KnowledgeCategory;
-  }) => UniverseExperience;
+  addExperience: (experience: UniverseExperience) => void;
+  setTranscript: (experienceId: string, language: SupportedLanguage, text: string) => void;
+  unlockPublishedAchievement: (title: string) => void;
   resetDemoProgress: () => void;
 }
 
@@ -217,71 +188,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     setCelebration(null);
   }, []);
 
-  const addUploadedExperiencesAsUniverse = useMemo<UniverseExperience[]>(() => {
-    return state.uploadedItems.map((item) => ({
-      id: item.id,
-      title: item.title,
-      sourceLabel: `Uploaded Document · ${item.fileName}`,
-      description: `Preview learning experience staged locally from ${item.fileName} (${item.fileSize}) in ${item.style} format. Live synthesis connects in the next phase.`,
-      contentType: 'Study Notes' as ContentType,
-      category: item.category ?? ('General Knowledge' as KnowledgeCategory),
-      language: item.language,
-      durationSeconds: 132,
-      durationLabel: item.durationLabel,
-      lastAccessed: item.createdAt,
-      initialProgress: 0,
-      coverVariant: 'notebook',
-      coverAccent: '#3478F6',
-      takeaways: [
-        {
-          id: `tk-${item.id}-1`,
-          experienceId: item.id,
-          text: `Staged locally from ${item.fileName} in ${item.style} style for ${item.language} listening.`,
-          sourceTitle: item.title,
-          category: item.category ?? 'General Knowledge',
-          savedDate: 'Today',
-        },
-      ],
-      transcripts: {
-        English: `This is a frontend preview workspace created from “${item.fileName}”. Connect the Sarvam Vision, Sarvam 105B, Mayura, and Bulbul pipeline to generate a tailored spoken briefing.`,
-        Hindi: `यह “${item.fileName}” से तैयार किया गया एक फ्रंटएंड पूर्वावलोकन है। वास्तविक ऑडियो निर्माण अगले चरण में जुड़ेगा।`,
-        Gujarati: `આ “${item.fileName}” પરથી તૈયાર થયેલું ફ્રન્ટએન્ડ પૂર્વાવલોકન છે. જીવંત ઓડિયો આગામી તબક્કામાં જોડાશે.`,
-        Tamil: `இது “${item.fileName}” ஆவணத்திலிருந்து உருவாக்கப்பட்ட முன்னோட்டம். நேரடி ஆடியோ அடுத்த கட்டத்தில் இணைக்கப்படும்.`,
-        Hinglish: `Yeh “${item.fileName}” se banaya gaya demo preview hai. Real voice synthesis next phase mein Sarvam backend ke saath connect hogi.`,
-      },
-      quiz: [
-        {
-          id: `q-${item.id}-1`,
-          question: 'Which stage turns document pages into structured key concepts in Sutra.fm?',
-          options: ['Sarvam Vision & 105B pipeline', 'Manual copy-pasting only', 'Browser cache clearing'],
-          correctIndex: 0,
-          explanation: 'The planned pipeline reads document structure and condenses core ideas before speech synthesis.',
-        },
-        {
-          id: `q-${item.id}-2`,
-          question: 'Which language was selected for this staged preview?',
-          options: [item.language, 'Klingon', 'Esperanto'],
-          correctIndex: 0,
-          explanation: `You selected ${item.language} when setting up this experience.`,
-        },
-        {
-          id: `q-${item.id}-3`,
-          question: 'What reinforces understanding after listening to a short audio briefing?',
-          options: ['A quick three-question knowledge check.', 'Closing notes permanently.', 'Skipping all reflection.'],
-          correctIndex: 0,
-          explanation: 'Active recall strengthens memory far better than passive listening alone.',
-        },
-      ],
-      socialPosts: {
-        linkedin: `Preparing my study notes from “${item.fileName}” as a concise 2-minute ${item.language} audio briefing on Sutra.fm.`,
-        x: `Turning “${item.fileName}” into a 2-min ${item.language} audio reflection — preview staged in Sutra.fm.`,
-      },
-    }));
-  }, [state.uploadedItems]);
-
   const allExperiences = useMemo(
-    () => [...addUploadedExperiencesAsUniverse, ...UNIVERSE_EXPERIENCES],
-    [addUploadedExperiencesAsUniverse]
+    () => [...state.uploadedItems, ...UNIVERSE_EXPERIENCES],
+    [state.uploadedItems]
   );
 
   // Evaluate newly unlocked achievements cleanly
@@ -305,6 +214,12 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       if (next.streakDays >= 7) unlock('seven-day-streak');
       if (hasPerfectQuiz) unlock('quiz-champion');
       if (next.languagesExplored.length >= 3) unlock('multilingual-explorer');
+      const weeklyMins = next.weeklyMinutes.reduce((s, d) => s + d.minutes, 0);
+      if (weeklyMins >= next.dailyGoalMinutes * 7) unlock('weekly-goal-achieved');
+      const completedPaper = UNIVERSE_EXPERIENCES.some(
+        (exp) => exp.contentType === 'Research Paper' && next.records[exp.id]?.completed
+      );
+      if (completedPaper) unlock('first-research-paper');
 
       return { ids: Array.from(nextSet), newlyUnlocked };
     },
@@ -653,108 +568,59 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     [awardQuestIfNew, queueCelebration]
   );
 
-  const addUploadedExperience = useCallback(
-    (payload: {
-      fileName: string;
-      fileSize: string;
-      language: SupportedLanguage;
-      style: string;
-      category: KnowledgeCategory;
-    }): UniverseExperience => {
-      const cleanTitle = payload.fileName
-        .replace(/\.[^/.]+$/, '')
-        .replace(/[_-]+/g, ' ')
-        .replace(/\b\w/g, (c) => c.toUpperCase());
+  const addExperience = useCallback((experience: UniverseExperience) => {
+    setState((prev) => ({
+      ...prev,
+      uploadedItems: [experience, ...prev.uploadedItems],
+      activityLog: [
+        { id: `act-${Date.now()}-upload`, label: `Created “${experience.title}”`, xp: 0, timestamp: 'Just now' },
+        ...prev.activityLog,
+      ].slice(0, 14),
+    }));
+  }, []);
 
-      const id = `up-${Date.now()}`;
-      const newMeta: UploadedExperienceMeta = {
-        id,
-        title: cleanTitle || payload.fileName,
-        fileName: payload.fileName,
-        fileSize: payload.fileSize,
-        language: payload.language,
-        category: payload.category,
-        style: payload.style,
-        createdAt: 'Just now (demo)',
-        durationLabel: '2:12',
-      };
+  const setTranscript = useCallback((experienceId: string, language: SupportedLanguage, text: string) => {
+    setState((prev) => ({
+      ...prev,
+      uploadedItems: prev.uploadedItems.map((item) =>
+        item.id === experienceId ? { ...item, transcripts: { ...item.transcripts, [language]: text } } : item
+      ),
+    }));
+  }, []);
 
-      setState((prev) => ({
-        ...prev,
-        uploadedItems: [newMeta, ...prev.uploadedItems],
-        bookmarkedExperienceIds: [id, ...prev.bookmarkedExperienceIds],
-        activityLog: [
-          {
-            id: `act-${Date.now()}-upload`,
-            label: `Staged preview from “${payload.fileName}”`,
-            xp: 0,
-            timestamp: 'Just now',
-          },
-          ...prev.activityLog,
-        ].slice(0, 14),
-      }));
-
-      return {
-        id,
-        title: newMeta.title,
-        sourceLabel: `Uploaded Document · ${payload.fileName}`,
-        description: `Frontend preview staged locally in ${payload.style} style for ${payload.language} narration.`,
-        contentType: 'Study Notes',
-        category: payload.category,
-        language: payload.language,
-        durationSeconds: 132,
-        durationLabel: '2:12',
-        lastAccessed: 'Just now',
-        initialProgress: 0,
-        coverVariant: 'notebook',
-        coverAccent: '#3478F6',
-        takeaways: [
-          {
-            id: `tk-${id}-1`,
-            experienceId: id,
-            text: `Staged locally from ${payload.fileName} in ${payload.style} style.`,
-            sourceTitle: newMeta.title,
-            category: payload.category,
-            savedDate: 'Today',
-          },
-        ],
-        transcripts: {
-          English: `Demo preview prepared for “${payload.fileName}”. Once backend synthesis is connected, your uploaded material will become a concise spoken briefing.`,
-          Hindi: `“${payload.fileName}” के लिए यह फ्रंटएंड पूर्वावलोकन तैयार है। वास्तविक ऑडियो अगले चरण में जुड़ेगा।`,
-          Gujarati: `“${payload.fileName}” માટે આ ફ્રન્ટએન્ડ પૂર્વાવલોકન તૈયાર છે.`,
-          Tamil: `“${payload.fileName}” ஆவணத்திற்கான முன்னோட்டம் தயார்.`,
-          Hinglish: `“${payload.fileName}” ke liye demo preview ready hai. Live voice next phase mein connect hogi.`,
-        },
-        quiz: [
-          {
-            id: `q-${id}-1`,
-            question: 'Which stage turns document pages into structured ideas in Sutra.fm?',
-            options: ['Sarvam Vision & 105B pipeline', 'Random text shuffling', 'Browser refresh'],
-            correctIndex: 0,
-            explanation: 'Vision reads structure while 105B shapes core takeaways into a clear briefing.',
-          },
-          {
-            id: `q-${id}-2`,
-            question: 'Which language did you choose for this preview?',
-            options: [payload.language, 'Latin', 'Ancient Greek'],
-            correctIndex: 0,
-            explanation: `Configured for ${payload.language}.`,
-          },
-          {
-            id: `q-${id}-3`,
-            question: 'Why include a three-question quiz right after listening?',
-            options: ['To reinforce recall while ideas are fresh.', 'To slow down reading.', 'To hide takeaways.'],
-            correctIndex: 0,
-            explanation: 'Active recall locks key points into long-term memory.',
-          },
-        ],
-        socialPosts: {
-          linkedin: `Staged a new 2-minute ${payload.language} learning preview from “${payload.fileName}” in Sutra.fm.`,
-          x: `Turning “${payload.fileName}” into a concise ${payload.language} learning session on Sutra.fm.`,
-        },
-      };
+  const unlockPublishedAchievement = useCallback(
+    (title: string) => {
+      setState((prev) => {
+        const already = prev.unlockedAchievementIds.includes('first-published');
+        const next: PersistedLearningState = {
+          ...prev,
+          xp: already ? prev.xp : prev.xp + 30,
+          unlockedAchievementIds: already
+            ? prev.unlockedAchievementIds
+            : [...prev.unlockedAchievementIds, 'first-published'],
+          activityLog: [
+            {
+              id: `act-${Date.now()}-pub`,
+              label: `Published “${title}”`,
+              xp: already ? 0 : 30,
+              timestamp: 'Just now',
+            },
+            ...prev.activityLog,
+          ].slice(0, 14),
+        };
+        if (!already) {
+          queueCelebration({
+            id: `cel-${Date.now()}-pub`,
+            title: 'Achievement unlocked: First Published Resource',
+            subtitle: `Shared “${title}” with the Sutra.fm community.`,
+            xp: 30,
+            kind: 'achievement',
+          });
+        }
+        return next;
+      });
     },
-    []
+    [queueCelebration]
   );
 
   const resetDemoProgress = useCallback(() => {
@@ -795,7 +661,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         toggleBookmarkExperience,
         markIdeaRevisited,
         completeQuestManually,
-        addUploadedExperience,
+        addExperience,
+        setTranscript,
+        unlockPublishedAchievement,
         resetDemoProgress,
       }}
     >

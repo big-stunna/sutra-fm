@@ -4,14 +4,20 @@ import {
   Award,
   BookMarked,
   Compass,
+  FileText,
+  FolderKanban,
   HelpCircle,
   Home,
   LineChart,
   LogOut,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Settings,
+  TrendingUp,
+  UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import { BrandMark } from '../BrandMark';
@@ -22,7 +28,13 @@ export type UniverseTab =
   | 'explore'
   | 'library'
   | 'learning'
+  | 'community'
+  | 'research'
+  | 'collections'
+  | 'following'
   | 'achievements'
+  | 'knowledge-map'
+  | 'progress'
   | 'settings'
   | 'help';
 
@@ -36,12 +48,36 @@ interface SidebarProps {
   onCloseMobile: () => void;
 }
 
-const PRIMARY_NAV: { id: UniverseTab; label: string; icon: typeof Home }[] = [
-  { id: 'home', label: 'Home', icon: Home },
-  { id: 'explore', label: 'Explore', icon: Compass },
-  { id: 'library', label: 'My Library', icon: BookMarked },
-  { id: 'learning', label: 'My Learning', icon: LineChart },
-  { id: 'achievements', label: 'Achievements', icon: Award },
+const NAV_GROUPS: {
+  label: string;
+  items: { id: UniverseTab; label: string; icon: typeof Home }[];
+}[] = [
+  {
+    label: 'Learn',
+    items: [
+      { id: 'home', label: 'Home', icon: Home },
+      { id: 'explore', label: 'Explore', icon: Compass },
+      { id: 'library', label: 'My Library', icon: BookMarked },
+      { id: 'learning', label: 'My Learning', icon: LineChart },
+    ],
+  },
+  {
+    label: 'Community',
+    items: [
+      { id: 'community', label: 'Community Feed', icon: Users },
+      { id: 'research', label: 'Research & Resources', icon: FileText },
+      { id: 'collections', label: 'Collections', icon: FolderKanban },
+      { id: 'following', label: 'Following', icon: UserCheck },
+    ],
+  },
+  {
+    label: 'Personal',
+    items: [
+      { id: 'achievements', label: 'Achievements', icon: Award },
+      { id: 'knowledge-map', label: 'Knowledge Map', icon: Network },
+      { id: 'progress', label: 'Progress', icon: TrendingUp },
+    ],
+  },
 ];
 
 export function Sidebar({
@@ -71,7 +107,11 @@ export function Sidebar({
 
     return (
       <div className="h-full flex flex-col bg-[var(--bg-surface)] border-r border-[var(--border-hairline)] theme-smooth">
-        <div className={`h-[68px] flex items-center border-b border-[var(--border-hairline)] shrink-0 ${isNarrow ? 'justify-center px-3' : 'justify-between px-5'}`}>
+        <div
+          className={`h-[68px] flex items-center border-b border-[var(--border-hairline)] shrink-0 ${
+            isNarrow ? 'justify-center px-3' : 'justify-between px-5'
+          }`}
+        >
           <Link to="/" aria-label="Sutra.fm home" className="shrink-0">
             <BrandMark compact={isNarrow} />
           </Link>
@@ -98,7 +138,7 @@ export function Sidebar({
           )}
         </div>
 
-        <div className={`px-3 pt-5 pb-3 ${isNarrow ? 'flex justify-center' : ''}`}>
+        <div className={`px-3 pt-4 pb-2 ${isNarrow ? 'flex justify-center' : ''}`}>
           <motion.button
             type="button"
             whileHover={{ y: -1 }}
@@ -118,47 +158,53 @@ export function Sidebar({
           </motion.button>
         </div>
 
-        <nav className="flex-1 px-3 py-2 space-y-1 overflow-y-auto" aria-label="Workspace">
-          {PRIMARY_NAV.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelect(item.id)}
-                title={isNarrow ? item.label : undefined}
-                aria-current={active ? 'page' : undefined}
-                className={`relative w-full flex items-center rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  isNarrow ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2.5'
-                } ${
-                  active
-                    ? 'text-[var(--accent-primary)]'
-                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-secondary)] hover:text-[var(--text-heading)]'
-                }`}
-              >
-                {active && (
-                  <motion.span
-                    layoutId={isMobileDrawer ? 'mobile-sidebar-active' : 'desktop-sidebar-active'}
-                    className="absolute inset-0 bg-[var(--bg-surface-secondary)] rounded-xl"
-                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                  />
-                )}
-                {active && !isNarrow && (
-                  <span className="relative z-10 w-1 h-4 rounded-full bg-[var(--accent-primary)] -ml-1 mr-0.5 shrink-0" />
-                )}
-                <Icon className="relative z-10 w-[18px] h-[18px] shrink-0" aria-hidden="true" />
-                {!isNarrow && <span className="relative z-10">{item.label}</span>}
-              </button>
-            );
-          })}
+        <nav className="flex-1 px-3 py-2 space-y-4 overflow-y-auto" aria-label="Workspace navigation">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label} className="space-y-0.5">
+              {!isNarrow && (
+                <p className="px-3.5 pb-1.5 text-[11px] font-medium tracking-[0.04em] text-[var(--text-muted)]">
+                  {group.label}
+                </p>
+              )}
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelect(item.id)}
+                    title={isNarrow ? item.label : undefined}
+                    aria-current={active ? 'page' : undefined}
+                    className={`relative w-full flex items-center rounded-xl text-[13.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      isNarrow ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+                    } ${
+                      active
+                        ? 'text-[var(--accent-primary)]'
+                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-secondary)] hover:text-[var(--text-heading)]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId={isMobileDrawer ? 'mobile-sidebar-active' : 'desktop-sidebar-active'}
+                        className="absolute inset-0 bg-[var(--bg-surface-secondary)] rounded-xl"
+                        transition={{ type: 'spring', stiffness: 440, damping: 36 }}
+                      />
+                    )}
+                    <Icon className="relative z-10 w-[17px] h-[17px] shrink-0" aria-hidden="true" />
+                    {!isNarrow && <span className="relative z-10 truncate">{item.label}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
-        <div className="px-3 py-3 border-t border-[var(--border-hairline)] space-y-1 shrink-0">
+        <div className="px-3 py-3 border-t border-[var(--border-hairline)] space-y-0.5 shrink-0">
           <button
             type="button"
             onClick={() => handleSelect('settings')}
-            className={`w-full flex items-center rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+            className={`w-full flex items-center rounded-xl text-[13.5px] font-medium transition-colors cursor-pointer ${
               isNarrow ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
             } ${
               activeTab === 'settings'
@@ -173,7 +219,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => handleSelect('help')}
-            className={`w-full flex items-center rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+            className={`w-full flex items-center rounded-xl text-[13.5px] font-medium transition-colors cursor-pointer ${
               isNarrow ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
             } ${
               activeTab === 'help'
@@ -185,11 +231,17 @@ export function Sidebar({
             {!isNarrow && <span>Help</span>}
           </button>
 
-          <div className={`pt-2 mt-2 border-t border-[var(--border-hairline)] flex items-center ${isNarrow ? 'flex-col gap-2' : 'justify-between gap-2 px-1.5'}`}>
+          <div
+            className={`pt-2 mt-2 border-t border-[var(--border-hairline)] flex items-center ${
+              isNarrow ? 'flex-col gap-2' : 'justify-between gap-2 px-1.5'
+            }`}
+          >
             <button
               type="button"
               onClick={() => handleSelect('settings')}
-              className={`flex items-center gap-2.5 min-w-0 text-left cursor-pointer rounded-lg p-1 hover:bg-[var(--bg-surface-secondary)] ${isNarrow ? 'justify-center' : 'flex-1'}`}
+              className={`flex items-center gap-2.5 min-w-0 text-left cursor-pointer rounded-lg p-1 hover:bg-[var(--bg-surface-secondary)] ${
+                isNarrow ? 'justify-center' : 'flex-1'
+              }`}
             >
               <img
                 src={user.avatarUrl}
@@ -200,7 +252,7 @@ export function Sidebar({
               {!isNarrow && (
                 <div className="min-w-0">
                   <p className="text-[13px] font-medium text-[var(--text-heading)] truncate">{user.name}</p>
-                  <p className="text-[11px] text-[var(--text-muted)] truncate">Demo profile</p>
+                  <p className="text-[11px] text-[var(--text-muted)] truncate">Learner profile</p>
                 </div>
               )}
             </button>
@@ -223,7 +275,7 @@ export function Sidebar({
   return (
     <>
       <motion.aside
-        animate={{ width: collapsed ? 76 : 246 }}
+        animate={{ width: collapsed ? 76 : 252 }}
         transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
         className="hidden lg:block sticky top-0 h-screen shrink-0 z-30"
       >
@@ -238,7 +290,7 @@ export function Sidebar({
             animate={{ x: 0 }}
             exit={{ x: -280 }}
             transition={{ duration: 0.24 }}
-            className="relative w-[272px] max-w-[85vw] h-full z-10 soft-elevation-lg"
+            className="relative w-[276px] max-w-[85vw] h-full z-10 soft-elevation-lg"
           >
             {renderContent(true)}
           </motion.aside>

@@ -87,7 +87,7 @@ export interface AchievementDefinition {
   title: string;
   description: string;
   criteriaLabel: string;
-  iconKey: 'headphones' | 'compass' | 'layers' | 'flame' | 'award' | 'globe';
+  iconKey: 'headphones' | 'compass' | 'layers' | 'flame' | 'award' | 'globe' | 'share' | 'file' | 'target';
 }
 
 export interface LevelDefinition {
@@ -108,20 +108,20 @@ export const LEVELS: LevelDefinition[] = [
 export const DAILY_QUESTS: QuestDefinition[] = [
   {
     id: 'quest-listen',
-    title: 'Listen to one learning experience',
+    title: 'Listen to one learning episode',
     description: 'Press play on any session and reach the end (or mark it complete).',
     xpReward: 20,
   },
   {
     id: 'quest-quiz',
-    title: 'Complete a quick knowledge check',
+    title: 'Complete one knowledge quiz',
     description: 'Answer all three questions inside any experience player.',
     xpReward: 15,
   },
   {
     id: 'quest-revisit',
-    title: 'Revisit one previously learned idea',
-    description: 'Open an idea in your collection or tap revisit to refresh recall.',
+    title: 'Save three useful ideas',
+    description: 'Bookmark key takeaways from sessions or tap to mark today’s reflection complete.',
     xpReward: 15,
   },
 ];
@@ -131,31 +131,52 @@ export const DAILY_QUEST_BONUS_XP = 25;
 export const ACHIEVEMENTS: AchievementDefinition[] = [
   {
     id: 'first-listen',
-    title: 'First Listen',
-    description: 'Completed your very first two-minute audio learning experience.',
-    criteriaLabel: '1 experience completed',
+    title: 'First Learning Session',
+    description: 'Completed your very first concise audio learning experience.',
+    criteriaLabel: '1 session completed',
     iconKey: 'headphones',
   },
   {
     id: 'curious-mind',
-    title: 'Curious Mind',
+    title: '5 Sessions Completed',
     description: 'Built momentum across five completed knowledge sessions.',
-    criteriaLabel: '5 experiences completed',
+    criteriaLabel: '5 sessions completed',
     iconKey: 'compass',
   },
   {
     id: 'knowledge-seeker',
-    title: 'Knowledge Seeker',
+    title: '10 Sessions Completed',
     description: 'Transformed curiosity into a steady habit across ten sessions.',
-    criteriaLabel: '10 experiences completed',
+    criteriaLabel: '10 sessions completed',
     iconKey: 'layers',
   },
   {
     id: 'seven-day-streak',
-    title: 'Seven-Day Streak',
+    title: '7-Day Learning Streak',
     description: 'Showed up to learn every single day for a full week.',
     criteriaLabel: '7-day learning streak',
     iconKey: 'flame',
+  },
+  {
+    id: 'first-published',
+    title: 'First Published Resource',
+    description: 'Shared your first learning experience, notes, or milestone with the community.',
+    criteriaLabel: '1 resource published',
+    iconKey: 'share',
+  },
+  {
+    id: 'first-research-paper',
+    title: 'First Research Paper',
+    description: 'Completed a full research paper briefing and locked in its core findings.',
+    criteriaLabel: '1 research paper completed',
+    iconKey: 'file',
+  },
+  {
+    id: 'weekly-goal-achieved',
+    title: 'Weekly Goal Achieved',
+    description: 'Met your weekly learning minutes target with steady consistency.',
+    criteriaLabel: '210+ min in a week',
+    iconKey: 'target',
   },
   {
     id: 'quiz-champion',
