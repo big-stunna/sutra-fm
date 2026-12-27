@@ -293,7 +293,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           savedTakeawayIds: snapshot.savedTakeawayIds,
           rewardedTakeawayIds: snapshot.rewardedTakeawayIds,
           bookmarkedExperienceIds: snapshot.bookmarkedExperienceIds,
-        });
+        }).catch(() => undefined);
         if (changedLessonId && changedLessonId.startsWith('up-')) {
           const lesson = snapshot.uploadedItems.find((l) => l.id === changedLessonId);
           if (lesson) void upsertRemoteLesson(remoteUserId, lesson, snapshot.records[changedLessonId]);
@@ -324,7 +324,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         savedTakeawayIds: draft.savedTakeawayIds,
         rewardedTakeawayIds: draft.rewardedTakeawayIds,
         bookmarkedExperienceIds: draft.bookmarkedExperienceIds,
-      });
+      }).catch(() => undefined);
     },
     [remoteUserId],
   );
@@ -1099,7 +1099,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         savedTakeawayIds: [],
         rewardedTakeawayIds: [],
         bookmarkedExperienceIds: [],
-      });
+      }).catch(() => undefined);
     }
     const fresh = buildInitialState();
     setPersisted(fresh);

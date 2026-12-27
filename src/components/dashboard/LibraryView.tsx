@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, Grid, List, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { ArrowRight, Grid, List, Plus, RotateCcw, Share2, Trash2 } from 'lucide-react';
+import { useCommunity } from '../../context/CommunityContext';
 import { useLearning } from '../../context/LearningContext';
 import { useToast } from '../../context/ToastContext';
 import type { UniverseExperience } from '../../data/learningUniverse';
@@ -13,11 +14,13 @@ interface LibraryViewProps {
   onOpenExperience: (exp: UniverseExperience) => void;
   onOpenCreate: () => void;
   onRetryExperience?: (exp: UniverseExperience) => void;
+  onPublishExperience?: (exp: UniverseExperience) => void;
 }
 
 type LibraryFilter = 'all' | 'uploaded' | 'saved' | 'takeaways';
 
-export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRetryExperience }: LibraryViewProps) {
+export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRetryExperience, onPublishExperience }: LibraryViewProps) {
+  const { isLiveSocial, myPublications, posts } = useCommunity();
   const { allExperiences, state, deleteUploadedExperience } = useLearning();
   const { showToast } = useToast();
   const [filter, setFilter] = useState<LibraryFilter>('all');
@@ -159,6 +162,9 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
             const isUploaded = exp.id.startsWith('up-');
             const isFailed = exp.jobStatus === 'failed';
             const isInJob = exp.jobStatus && exp.jobStatus !== 'ready' && exp.jobStatus !== 'failed';
+            const pub = isLiveSocial
+              ? myPublications.find((p) => p.lessonId === exp.id)
+              : posts.find((p) => p.isUserPublished && p.linkedExperienceId === exp.id);
             const openOrRetry = () => (isFailed && onRetryExperience ? onRetryExperience(exp) : onOpenExperience(exp));
             return (
               <article key={exp.id} className="surface-card hover:border-[var(--border-strong)] rounded-2xl p-5 flex flex-col justify-between soft-elevation">
@@ -168,6 +174,11 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
                     {!isUploaded && (
                       <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--border-strong)] text-[10px] font-semibold text-[var(--text-heading)]">
                         Sample
+                      </span>
+                    )}
+                    {pub && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-[var(--accent-success)]/12 border border-[var(--accent-success)]/35 text-[10px] font-semibold text-[var(--accent-success)] capitalize">
+                        {pub.visibility}
                       </span>
                     )}
                     {isFailed && (
@@ -195,7 +206,18 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
                   <span className="font-mono font-tabular text-[var(--text-muted)]">
                     {isFailed ? 'Ready to retry' : `${pct}% complete`}
                   </span>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2.5">
+                    {isUploaded && !isFailed && !isInJob && onPublishExperience && (
+                      <button
+                        type="button"
+                        onClick={() => onPublishExperience(exp)}
+                        aria-label={`${pub ? 'Edit publication for' : 'Publish'} ${exp.title}`}
+                        title={pub ? 'Edit visibility or unpublish' : 'Publish lesson'}
+                        className="text-[var(--text-muted)] hover:text-[var(--accent-primary)] p-1 rounded cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     {isUploaded && (
                       <button
                         type="button"
@@ -229,6 +251,9 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
             const pct = state.records[exp.id]?.progress ?? 0;
             const isUploaded = exp.id.startsWith('up-');
             const isFailed = exp.jobStatus === 'failed';
+            const pub = isLiveSocial
+              ? myPublications.find((p) => p.lessonId === exp.id)
+              : posts.find((p) => p.isUserPublished && p.linkedExperienceId === exp.id);
             return (
               <div key={exp.id} className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-[var(--bg-surface-secondary)]/55 transition-colors">
                 <div className="flex items-center gap-4 min-w-0">
@@ -254,6 +279,16 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
                 </div>
                 <div className="flex items-center gap-4 shrink-0">
                   <span className="font-mono font-tabular text-xs font-medium text-[var(--text-heading)]">{pct}%</span>
+                  {isUploaded && !isFailed && onPublishExperience && (
+                    <button
+                      type="button"
+                      onClick={() => onPublishExperience(exp)}
+                      aria-label={`${pub ? 'Edit publication for' : 'Publish'} ${exp.title}`}
+                      className="text-[var(--text-muted)] hover:text-[var(--accent-primary)] p-1 rounded cursor-pointer"
+                    >
+                      <Share2 className="w-4 h-4" />
+                    </button>
+                  )}
                   {isUploaded && (
                     <button
                       type="button"

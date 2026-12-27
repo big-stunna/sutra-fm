@@ -20,8 +20,9 @@ Without Supabase env vars, Sutra.fm runs in local browser mode (localStorage + I
 
 To enable real accounts and cross-device sync:
 1. Create a new project at [supabase.com](https://supabase.com).
-2. Open the **SQL Editor** in your Supabase dashboard, paste the contents of `supabase/migrations/0001_init.sql`, and run it.
-   - This creates `profiles`, `lessons`, `notes`, `flashcard_reviews`, `activity`, `quiz_attempts`, and `usage_records` with owner-only Row Level Security, the `handle_new_user` sign-up trigger, the private `user-files` storage bucket with per-user folder policies, and the `delete_my_account()` function.
+2. Open the **SQL Editor** in your Supabase dashboard, run `supabase/migrations/0001_init.sql`, and then run `supabase/migrations/0002_social.sql`.
+   - `0001_init.sql` creates `profiles`, `lessons`, `notes`, `flashcard_reviews`, `activity`, `quiz_attempts`, and `usage_records` with owner-only Row Level Security, the `handle_new_user` sign-up trigger, the private `user-files` storage bucket, and `delete_my_account()`.
+   - `0002_social.sql` adds `public_profiles` (without email), `publications` (with private/unlisted/public RLS and slug lookup RPC), `follows`, `publication_reactions`, `publication_comments`, `publication_saves`, `collections`, `collection_items`, `reports`, and the `published-media` bucket.
 3. In **Project Settings → API**, copy your **Project URL** and **anon public key** into `.env`:
    ```bash
    VITE_SUPABASE_URL=https://your-project-ref.supabase.co

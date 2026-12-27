@@ -14,6 +14,8 @@ import { LandingPage } from './pages/LandingPage';
 import { SignIn } from './pages/SignIn';
 import { SignUp } from './pages/SignUp';
 import { Dashboard } from './pages/Dashboard';
+import { PublicPublicationPage } from './pages/PublicPublicationPage';
+import { PublicProfilePage } from './pages/PublicProfilePage';
 
 function ScrollToTop() {
   const { pathname, hash } = useLocation();
@@ -47,6 +49,8 @@ export default function App() {
                   <Route path="/signup" element={<SignUp />} />
                   <Route path="/dashboard" element={<Dashboard />} />
                   <Route path="/community" element={<Dashboard initialTab="community" />} />
+                  <Route path="/p/:slug" element={<PublicPublicationPage />} />
+                  <Route path="/u/:username" element={<PublicProfilePage />} />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
               </BrowserRouter>

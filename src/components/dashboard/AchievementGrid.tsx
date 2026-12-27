@@ -1,16 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Award,
   Check,
   Compass,
   Copy,
+  Download,
   FileText,
   Flame,
   Globe,
   Headphones,
   Layers,
   Lock,
+  MessageCircle,
   Share2,
   Target,
   X,
@@ -20,7 +22,12 @@ import { useLearning } from '../../context/LearningContext';
 import { useCommunity } from '../../context/CommunityContext';
 import { useDemoAuth } from '../../context/DemoAuthContext';
 import { useToast } from '../../context/ToastContext';
-import { BrandMark } from '../BrandMark';
+import {
+  buildMilestoneCaption,
+  downloadCanvasAsPng,
+  renderMilestoneCanvas,
+} from '../../lib/milestoneCanvas';
+import { buildProfileShareUrl, buildSocialShareUrls } from '../../lib/social';
 import { Button } from '../Button';
 
 const ICON_MAP = {
@@ -45,46 +52,111 @@ export function AchievementGrid({ compact = false }: AchievementGridProps) {
   const { publishedCount } = useCommunity();
   const { showToast } = useToast();
   const [selected, setSelected] = useState<AchievementDefinition | null>(null);
+  const [includePrivateStats, setIncludePrivateStats] = useState(false);
   const [copiedKey, setCopiedKey] = useState<'caption' | 'link' | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const list = compact ? ACHIEVEMENTS.slice(0, 6) : ACHIEVEMENTS;
   const completedPapers = UNIVERSE_EXPERIENCES.filter(
-    (e) => e.contentType === 'Research Paper' && state.records[e.id]?.completed
+    (e) => e.contentType === 'Research Paper' && state.records[e.id]?.completed,
   ).length;
   const weeklyTarget = state.dailyGoalMinutes * 7;
 
+  useEffect(() => {
+    if (!selected || !canvasRef.current) return;
+    renderMilestoneCanvas(canvasRef.current, {
+      title: selected.title,
+      description: selected.description,
+      learnerName: user.name,
+      unlocked: state.unlockedAchievementIds.includes(selected.id),
+      includePrivateStats,
+      streakDays: state.streakDays,
+      xp: state.xp,
+    });
+  }, [selected, includePrivateStats, user.name, state.unlockedAchievementIds, state.streakDays, state.xp]);
+
+  useEffect(() => {
+    if (!selected) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelected(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selected]);
+
   const getProgressLabel = (id: string) => {
     switch (id) {
-      case 'first-listen': return `${Math.min(1, completedCount)} / 1`;
-      case 'curious-mind': return `${Math.min(5, completedCount)} / 5`;
-      case 'knowledge-seeker': return `${Math.min(10, completedCount)} / 10`;
-      case 'seven-day-streak': return `${Math.min(7, state.streakDays)} / 7d`;
-      case 'first-published': return `${Math.min(1, publishedCount)} / 1`;
-      case 'first-research-paper': return `${Math.min(1, completedPapers)} / 1`;
-      case 'weekly-goal-achieved': return `${Math.min(weeklyTarget, weeklyTotalMinutes)} / ${weeklyTarget}m`;
-      case 'quiz-champion': return Object.values(state.records).some((r) => r.quizScore === 3) ? '3 / 3' : 'In progress';
-      case 'multilingual-explorer': return `${Math.min(3, state.languagesExplored.length)} / 3`;
-      default: return '';
+      case 'first-listen':
+        return `${Math.min(1, completedCount)} / 1`;
+      case 'curious-mind':
+        return `${Math.min(5, completedCount)} / 5`;
+      case 'knowledge-seeker':
+        return `${Math.min(10, completedCount)} / 10`;
+      case 'seven-day-streak':
+        return `${Math.min(7, state.streakDays)} / 7d`;
+      case 'first-published':
+        return `${Math.min(1, publishedCount)} / 1`;
+      case 'first-research-paper':
+        return `${Math.min(1, completedPapers)} / 1`;
+      case 'weekly-goal-achieved':
+        return `${Math.min(weeklyTarget, weeklyTotalMinutes)} / ${weeklyTarget}m`;
+      case 'quiz-champion':
+        return Object.values(state.records).some((r) => r.quizScore === 3) ? '3 / 3' : 'In progress';
+      case 'multilingual-explorer':
+        return `${Math.min(3, state.languagesExplored.length)} / 3`;
+      default:
+        return '';
     }
   };
 
   const getShareCaption = (badge: AchievementDefinition) =>
-    `Milestone reached on Sutra.fm: ${badge.title} — ${badge.description} (${state.streakDays}-day learning streak, ${state.xp} XP).`;
+    buildMilestoneCaption({
+      title: badge.title,
+      description: badge.description,
+      includePrivateStats,
+      streakDays: state.streakDays,
+      xp: state.xp,
+    });
 
-  const getShareUrl = (badge: AchievementDefinition) =>
-    `https://sutra.fm/milestones/${badge.id}?learner=${encodeURIComponent(user.name.split(' ')[0].toLowerCase())}`;
+  const getShareUrl = () => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    if (user.username && !user.isDemo) {
+      return buildProfileShareUrl(origin, user.username);
+    }
+    return origin || '/';
+  };
 
   const handleCopy = async (kind: 'caption' | 'link', badge: AchievementDefinition) => {
-    const text = kind === 'caption' ? getShareCaption(badge) : getShareUrl(badge);
+    const text = kind === 'caption' ? getShareCaption(badge) : getShareUrl();
     try {
       await navigator.clipboard.writeText(text);
     } catch {
       // ignore
     }
     setCopiedKey(kind);
-    showToast(kind === 'caption' ? 'Milestone caption copied.' : 'Milestone link copied.');
+    showToast(kind === 'caption' ? 'Milestone caption copied.' : 'Share link copied.');
     window.setTimeout(() => setCopiedKey(null), 1800);
   };
+
+  const handleDownloadPng = (badge: AchievementDefinition) => {
+    if (!canvasRef.current) return;
+    downloadCanvasAsPng(canvasRef.current, `sutra-milestone-${badge.id}.png`);
+    showToast('Milestone PNG downloaded.');
+  };
+
+  const handleOpenModal = (badge: AchievementDefinition) => {
+    setIncludePrivateStats(false);
+    setCopiedKey(null);
+    setSelected(badge);
+  };
+
+  const shareLinks = selected
+    ? buildSocialShareUrls({
+        url: getShareUrl(),
+        title: selected.title,
+        text: getShareCaption(selected),
+      })
+    : null;
 
   return (
     <section>
@@ -114,7 +186,7 @@ export function AchievementGrid({ compact = false }: AchievementGridProps) {
               viewport={{ once: true, amount: 0.15 }}
               transition={{ duration: 0.32, delay: idx * 0.035 }}
               whileHover={{ y: -2 }}
-              onClick={() => setSelected(badge)}
+              onClick={() => handleOpenModal(badge)}
               className={`text-left p-5 rounded-2xl border transition-colors cursor-pointer flex items-start gap-4 ${
                 unlocked
                   ? 'surface-card border-[var(--border-strong)] soft-elevation'
@@ -144,7 +216,7 @@ export function AchievementGrid({ compact = false }: AchievementGridProps) {
                   {badge.description}
                 </p>
                 <p className="mt-2.5 text-[11px] font-medium text-[var(--accent-primary)]">
-                  {unlocked ? 'Preview share card' : `Goal: ${badge.criteriaLabel}`}
+                  {unlocked ? 'Preview & download card' : `Goal: ${badge.criteriaLabel}`}
                 </p>
               </div>
             </motion.button>
@@ -174,10 +246,15 @@ export function AchievementGrid({ compact = false }: AchievementGridProps) {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 12, scale: 0.97 }}
               transition={{ duration: 0.22 }}
-              className="relative z-10 w-full max-w-lg surface-card rounded-3xl p-6 soft-elevation-lg space-y-5"
+              className="relative z-10 w-full max-w-xl max-h-[90vh] overflow-y-auto surface-card rounded-3xl p-5 sm:p-6 soft-elevation-lg space-y-5"
             >
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-medium text-[var(--accent-primary)]">Shareable milestone card</p>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-medium text-[var(--accent-primary)]">Milestone card</p>
+                  <h3 className="font-editorial text-xl font-semibold text-[var(--text-heading)]">
+                    {selected.title}
+                  </h3>
+                </div>
                 <button
                   type="button"
                   onClick={() => setSelected(null)}
@@ -188,47 +265,85 @@ export function AchievementGrid({ compact = false }: AchievementGridProps) {
                 </button>
               </div>
 
-              {/* Art-directed milestone card preview */}
-              <div className="relative overflow-hidden rounded-2xl bg-[#17345F] text-white p-7 paper-grid">
-                <div className="flex items-center justify-between mb-8">
-                  <BrandMark tone="light" />
-                  <span className="font-mono font-tabular text-xs text-[#B5D5FF]">
-                    {state.unlockedAchievementIds.includes(selected.id) ? 'Milestone achieved' : 'In progress'}
-                  </span>
-                </div>
-
-                <div className="w-12 h-12 rounded-2xl bg-white/12 border border-white/20 flex items-center justify-center text-[#8CC7F2] mb-5">
-                  {(() => {
-                    const SelectedIcon = ICON_MAP[selected.iconKey];
-                    return <SelectedIcon className="w-6 h-6" />;
-                  })()}
-                </div>
-
-                <h3 className="font-editorial text-3xl font-semibold text-white leading-tight">
-                  {selected.title}
-                </h3>
-                <p className="mt-2.5 text-sm text-[#D8E7FF] leading-relaxed">
-                  {selected.description}
-                </p>
-
-                <div className="mt-7 pt-4 border-t border-white/15 flex items-center justify-between text-xs text-[#B5D5FF]">
-                  <span>{user.name}</span>
-                  <span className="font-mono font-tabular">
-                    {state.streakDays}d streak · {state.xp} XP
-                  </span>
-                </div>
+              {/* Rendered HTML5 Canvas Preview */}
+              <div className="rounded-2xl overflow-hidden border border-[var(--border-strong)] bg-[#17345F]">
+                <canvas
+                  ref={canvasRef}
+                  aria-label={`Canvas preview for ${selected.title}`}
+                  className="w-full h-auto block aspect-[1200/630]"
+                />
               </div>
 
-              {/* Copy / share actions */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <Button variant="secondary" size="sm" onClick={() => handleCopy('link', selected)}>
-                  {copiedKey === 'link' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedKey === 'link' ? 'Link copied' : 'Copy link'}
-                </Button>
-                <Button size="sm" onClick={() => handleCopy('caption', selected)}>
-                  {copiedKey === 'caption' ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
-                  {copiedKey === 'caption' ? 'Caption copied' : 'Copy share caption'}
-                </Button>
+              {/* Explicit opt-in consent for private streak & XP stats */}
+              <label className="flex items-start gap-2.5 p-3.5 rounded-xl surface-secondary border border-[var(--border-hairline)] text-xs text-[var(--text-main)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includePrivateStats}
+                  onChange={(e) => setIncludePrivateStats(e.target.checked)}
+                  className="mt-0.5 accent-[var(--accent-primary)] w-4 h-4 rounded cursor-pointer shrink-0"
+                />
+                <span>
+                  <span className="font-semibold text-[var(--text-heading)] block">
+                    Include my streak & XP stats on this card
+                  </span>
+                  <span className="text-[var(--text-muted)]">
+                    Off by default. Your scores and streak stay private unless you choose to include them.
+                  </span>
+                </span>
+              </label>
+
+              {/* Download & Social Share Actions */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Button size="sm" onClick={() => handleDownloadPng(selected)}>
+                    <Download className="w-3.5 h-3.5" />
+                    Download PNG
+                  </Button>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button variant="secondary" size="sm" onClick={() => void handleCopy('link', selected)}>
+                      {copiedKey === 'link' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedKey === 'link' ? 'Link copied' : 'Copy link'}
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={() => void handleCopy('caption', selected)}>
+                      {copiedKey === 'caption' ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+                      {copiedKey === 'caption' ? 'Copied' : 'Copy caption'}
+                    </Button>
+                  </div>
+                </div>
+
+                {shareLinks && (
+                  <div className="pt-3 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-[var(--text-muted)]">Share directly:</span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={shareLinks.linkedin}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-heading)] hover:border-[var(--accent-primary)] transition-colors"
+                      >
+                        LinkedIn
+                      </a>
+                      <a
+                        href={shareLinks.x}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-heading)] hover:border-[var(--accent-primary)] transition-colors"
+                      >
+                        X
+                      </a>
+                      <a
+                        href={shareLinks.whatsapp}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-heading)] hover:border-[var(--accent-primary)] transition-colors"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5 text-[var(--accent-success)]" />
+                        WhatsApp
+                      </a>
+                    </div>
+                  </div>
+                )}
               </div>
             </motion.div>
           </div>

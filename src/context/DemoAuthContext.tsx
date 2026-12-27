@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { DEMO_AVATAR_URL, type SupportedLanguage } from '../data/demoExperiences';
 import { clearAllAudio } from '../lib/audioStore';
+import { isValidUsername, normalizeUsername } from '../lib/social';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { deleteRemoteAccount, upsertRemoteProfileStats } from '../lib/sync';
 
@@ -8,6 +9,9 @@ export interface DemoUser {
   id?: string;
   name: string;
   email: string;
+  username?: string;
+  bio?: string;
+  interests?: string[];
   preferredLanguage: SupportedLanguage;
   avatarUrl: string;
   isDemo: boolean;
@@ -26,7 +30,13 @@ interface DemoAuthContextValue {
   signUpWithEmail: (name: string, email: string, password: string) => Promise<{ needsEmailConfirmation: boolean }>;
   sendPasswordReset: (email: string) => Promise<void>;
   updatePassword: (newPassword: string) => Promise<void>;
-  updateProfile: (updates: { name?: string; preferredLanguage?: SupportedLanguage }) => Promise<void>;
+  updateProfile: (updates: {
+    name?: string;
+    username?: string;
+    bio?: string;
+    interests?: string[];
+    preferredLanguage?: SupportedLanguage;
+  }) => Promise<void>;
   signOut: () => Promise<void>;
   deleteAccount: () => Promise<void>;
   updatePreferredLanguage: (lang: SupportedLanguage) => void;
@@ -116,10 +126,13 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
       const metaName = typeof authUser.user_metadata?.full_name === 'string' ? authUser.user_metadata.full_name : '';
       let fullName = metaName.trim() || deriveName(email, 'Learner');
       let preferredLanguage: SupportedLanguage = 'English';
+      let username = '';
+      let bio = '';
+      let interests: string[] = [];
 
       const { data: prof } = await supabase
         .from('profiles')
-        .select('full_name, preferred_language')
+        .select('full_name, preferred_language, username, bio, interests')
         .eq('id', authUser.id)
         .maybeSingle();
 
@@ -128,12 +141,18 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
           fullName = prof.full_name.trim();
         }
         preferredLanguage = validLanguage(prof.preferred_language);
+        if (typeof prof.username === 'string') username = prof.username;
+        if (typeof prof.bio === 'string') bio = prof.bio;
+        if (Array.isArray(prof.interests)) interests = prof.interests.map(String);
       }
 
       setUser({
         id: authUser.id,
         name: fullName,
         email,
+        username,
+        bio,
+        interests,
         preferredLanguage,
         avatarUrl: DEMO_AVATAR_URL,
         isDemo: false,
@@ -265,22 +284,58 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const updateProfile = useCallback(
-    async (updates: { name?: string; preferredLanguage?: SupportedLanguage }) => {
+    async (updates: {
+      name?: string;
+      username?: string;
+      bio?: string;
+      interests?: string[];
+      preferredLanguage?: SupportedLanguage;
+    }) => {
       const nextName = updates.name !== undefined ? updates.name.trim() || user.name : user.name;
       const nextLang = updates.preferredLanguage ?? user.preferredLanguage;
-      const nextUser: DemoUser = { ...user, name: nextName, preferredLanguage: nextLang };
-      persistLocalProfile(nextUser);
+      let nextUsername = user.username;
+      if (updates.username !== undefined) {
+        const cleaned = normalizeUsername(updates.username);
+        if (!isValidUsername(cleaned)) {
+          throw new Error('Username must be 3–30 characters using lowercase letters, numbers, hyphens, or underscores.');
+        }
+        nextUsername = cleaned;
+      }
+      const nextBio = updates.bio !== undefined ? updates.bio.trim().slice(0, 280) : user.bio;
+      const nextInterests = updates.interests !== undefined ? updates.interests : user.interests;
+
+      const nextUser: DemoUser = {
+        ...user,
+        name: nextName,
+        username: nextUsername,
+        bio: nextBio,
+        interests: nextInterests,
+        preferredLanguage: nextLang,
+      };
 
       if (supabase && user.id && !user.isDemo) {
         if (updates.name !== undefined) {
           const { error } = await supabase.auth.updateUser({ data: { full_name: nextName } });
           if (error) throw new Error(error.message);
         }
-        await upsertRemoteProfileStats(user.id, {
-          fullName: nextName,
-          preferredLanguage: nextLang,
-        });
+        try {
+          await upsertRemoteProfileStats(user.id, {
+            fullName: nextName,
+            ...(updates.username !== undefined && { username: nextUsername }),
+            ...(updates.bio !== undefined && { bio: nextBio }),
+            ...(updates.interests !== undefined && { interests: nextInterests }),
+            preferredLanguage: nextLang,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '';
+          if (/unique|duplicate/i.test(msg)) {
+            throw new Error('That username is already taken. Choose another.');
+          }
+          throw err;
+        }
       }
+
+      persistLocalProfile(nextUser);
     },
     [persistLocalProfile, user],
   );

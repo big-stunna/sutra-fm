@@ -10,6 +10,9 @@ const BUCKET = 'user-files';
 
 export interface RemoteProfileSnapshot {
   fullName: string;
+  username: string;
+  bio: string;
+  interests: string[];
   preferredLanguage: SupportedLanguage;
   dailyGoalMinutes: number;
   xp: number;
@@ -189,6 +192,9 @@ export async function loadRemoteLearningData(userId: string): Promise<RemoteLear
   return {
     profile: {
       fullName: String(prof?.full_name ?? ''),
+      username: String(prof?.username ?? ''),
+      bio: String(prof?.bio ?? ''),
+      interests: Array.isArray(prof?.interests) ? prof.interests.map(String) : [],
       preferredLanguage: validLanguage(prof?.preferred_language),
       dailyGoalMinutes: Number(prof?.daily_goal_minutes ?? 30) || 30,
       xp: Number(prof?.xp ?? 0) || 0,
@@ -213,6 +219,9 @@ export async function upsertRemoteProfileStats(
   userId: string,
   patch: Partial<{
     fullName: string;
+    username: string;
+    bio: string;
+    interests: string[];
     preferredLanguage: SupportedLanguage;
     dailyGoalMinutes: number;
     xp: number;
@@ -228,6 +237,9 @@ export async function upsertRemoteProfileStats(
   if (!supabase) return;
   const payload: Record<string, unknown> = { id: userId, updated_at: new Date().toISOString() };
   if (patch.fullName !== undefined) payload.full_name = patch.fullName;
+  if (patch.username !== undefined) payload.username = patch.username;
+  if (patch.bio !== undefined) payload.bio = patch.bio;
+  if (patch.interests !== undefined) payload.interests = patch.interests;
   if (patch.preferredLanguage !== undefined) payload.preferred_language = patch.preferredLanguage;
   if (patch.dailyGoalMinutes !== undefined) payload.daily_goal_minutes = patch.dailyGoalMinutes;
   if (patch.xp !== undefined) payload.xp = patch.xp;
@@ -239,7 +251,8 @@ export async function upsertRemoteProfileStats(
   if (patch.sampleRecords !== undefined) payload.sample_records = patch.sampleRecords;
   if (patch.dailyStats !== undefined) payload.daily_stats = patch.dailyStats;
 
-  await supabase.from('profiles').upsert(payload, { onConflict: 'id' });
+  const { error } = await supabase.from('profiles').upsert(payload, { onConflict: 'id' });
+  if (error) throw new Error(error.message);
 }
 
 export async function upsertRemoteLesson(
@@ -456,8 +469,9 @@ export async function importLocalLessonsToRemote(params: {
 
 export async function removeAllUserFiles(userId: string): Promise<void> {
   if (!supabase) return;
+  for (const bucket of [BUCKET, 'published-media']) {
   const collect = async (folder: string): Promise<string[]> => {
-    const { data } = await supabase!.storage.from(BUCKET).list(folder, { limit: 1000 });
+    const { data } = await supabase!.storage.from(bucket).list(folder, { limit: 1000 });
     if (!data) return [];
     const paths: string[] = [];
     for (const entry of data) {
@@ -472,7 +486,8 @@ export async function removeAllUserFiles(userId: string): Promise<void> {
   };
   const allPaths = await collect(userId);
   if (allPaths.length > 0) {
-    await supabase.storage.from(BUCKET).remove(allPaths);
+    await supabase.storage.from(bucket).remove(allPaths);
+  }
   }
 }
 

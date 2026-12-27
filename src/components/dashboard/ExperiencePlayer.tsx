@@ -27,6 +27,7 @@ import {
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../../data/demoExperiences';
 import type { UniverseExperience } from '../../data/learningUniverse';
 import { useDemoAuth } from '../../context/DemoAuthContext';
+import { useCommunity } from '../../context/CommunityContext';
 import { useLearning } from '../../context/LearningContext';
 import { useToast } from '../../context/ToastContext';
 import { ExperienceCover } from './ExperienceCover';
@@ -45,6 +46,7 @@ function formatTime(seconds: number) {
 
 export function ExperiencePlayer({ experience, onClose, onPublishExperience }: ExperiencePlayerProps) {
   const { user, isSignedIn } = useDemoAuth();
+  const { isLiveSocial, myPublications, posts } = useCommunity();
   const {
     state,
     markLanguageExplored,
@@ -455,11 +457,23 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
                 <button
                   type="button"
                   onClick={() => onPublishExperience(experience)}
-                  aria-label="Publish experience to community"
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3 h-9 rounded-xl surface-card text-xs font-medium text-[var(--text-heading)] hover:border-[var(--accent-primary)] transition-colors cursor-pointer"
+                  aria-label="Publish or manage visibility"
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 h-9 rounded-xl surface-card text-xs font-medium text-[var(--text-heading)] hover:border-[var(--accent-primary)] transition-colors cursor-pointer"
                 >
                   <Share2 className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-                  Publish
+                  <span className="inline">
+                    {(() => {
+                      const pub = isLiveSocial
+                        ? myPublications.find((p) => p.lessonId === experience.id)
+                        : posts.find((p) => p.isUserPublished && p.linkedExperienceId === experience.id);
+                      if (!pub) return 'Publish';
+                      return pub.visibility === 'public'
+                        ? 'Public'
+                        : pub.visibility === 'unlisted'
+                          ? 'Unlisted'
+                          : 'Private';
+                    })()}
+                  </span>
                 </button>
               )}
               {isUploaded && (

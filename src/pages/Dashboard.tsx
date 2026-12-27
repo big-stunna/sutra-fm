@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { CheckCircle2, CloudUpload, Moon, Sun, Trash2, UserX } from 'lucide-react';
+import { CheckCircle2, CloudUpload, ExternalLink, Moon, Sun, Trash2, UserX } from 'lucide-react';
 import { LearningProvider, useLearning } from '../context/LearningContext';
 import { useCommunity } from '../context/CommunityContext';
 import { useDemoAuth } from '../context/DemoAuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../data/demoExperiences';
-import { LEVELS, type UniverseExperience } from '../data/learningUniverse';
+import { KNOWLEDGE_CATEGORIES, LEVELS, type UniverseExperience } from '../data/learningUniverse';
 import { Sidebar, type UniverseTab } from '../components/dashboard/Sidebar';
 import { Topbar } from '../components/dashboard/Topbar';
 import { WelcomeHero } from '../components/dashboard/WelcomeHero';
@@ -59,7 +59,7 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
     markLanguageExplored,
     deleteAllMyData,
   } = useLearning();
-  const { resetCommunityDemo } = useCommunity();
+  const { resetCommunityDemo, myPublications } = useCommunity();
 
   const [activeTab, setActiveTab] = useState<UniverseTab>(initialTab);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -71,6 +71,9 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
   const [publishPrefill, setPublishPrefill] = useState<{ title: string; expId?: string }>({ title: '' });
   const [activeExperience, setActiveExperience] = useState<UniverseExperience | null>(null);
   const [profileName, setProfileName] = useState(user.name);
+  const [profileUsername, setProfileUsername] = useState(user.username ?? '');
+  const [profileBio, setProfileBio] = useState(user.bio ?? '');
+  const [profileInterests, setProfileInterests] = useState<string[]>(user.interests ?? []);
   const [savingProfile, setSavingProfile] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState('');
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
@@ -79,7 +82,10 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
 
   useEffect(() => {
     setProfileName(user.name);
-  }, [user.name]);
+    setProfileUsername(user.username ?? '');
+    setProfileBio(user.bio ?? '');
+    setProfileInterests(user.interests ?? []);
+  }, [user.name, user.username, user.bio, user.interests]);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -261,6 +267,7 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                   onOpenExperience={setActiveExperience}
                   onOpenCreate={openNewCreate}
                   onRetryExperience={openRetryCreate}
+                  onPublishExperience={(exp) => openPublish(exp.title, exp.id)}
                 />
               </motion.div>
             )}
@@ -278,7 +285,7 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                   mode={communityMode}
                   globalSearch={searchQuery}
                   onModeChange={handleCommunityModeChange}
-                  onOpenPublish={() => openPublish()}
+                  onOpenPublish={(title, expId) => openPublish(title, expId)}
                   onOpenExperience={setActiveExperience}
                 />
               </motion.div>
@@ -384,36 +391,93 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
 
                   {isSupabaseEnabled && isSignedIn && !user.isDemo && (
                     <div className="pb-5 border-b border-[var(--border-hairline)] space-y-4">
-                      <p className="text-sm font-semibold text-[var(--text-heading)]">Profile</p>
-                      <div className="flex flex-col sm:flex-row gap-2.5">
-                        <input
-                          type="text"
-                          value={profileName}
-                          onChange={(e) => setProfileName(e.target.value)}
-                          aria-label="Full name"
-                          placeholder="Your name"
-                          className="flex-1 px-3.5 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)] focus:border-[var(--accent-primary)] focus:outline-none"
-                        />
-                        <Button
-                          size="sm"
-                          disabled={savingProfile || profileName.trim().length < 2 || profileName.trim() === user.name}
-                          onClick={async () => {
-                            setSavingProfile(true);
-                            try {
-                              await updateProfile({ name: profileName.trim() });
-                              showToast('Profile name updated.');
-                            } catch (err) {
-                              showToast(err instanceof Error ? err.message : 'Could not update profile.', 'info');
-                            } finally {
-                              setSavingProfile(false);
-                            }
-                          }}
-                        >
-                          {savingProfile ? 'Saving…' : 'Save name'}
-                        </Button>
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="text-sm font-semibold text-[var(--text-heading)]">Public profile</p>
+                        {user.username && (
+                          <Link
+                            to={`/u/${encodeURIComponent(user.username)}`}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-primary)] hover:underline"
+                          >
+                            View @{user.username}
+                            <ExternalLink className="w-3 h-3" />
+                          </Link>
+                        )}
                       </div>
-                      <div className="flex items-center justify-between gap-3 pt-1">
-                        <span className="text-xs text-[var(--text-muted)]">Need a new password?</span>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label htmlFor="prof-name" className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                            Display name
+                          </label>
+                          <input
+                            id="prof-name"
+                            type="text"
+                            value={profileName}
+                            onChange={(e) => setProfileName(e.target.value)}
+                            placeholder="Your name"
+                            className="w-full px-3.5 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)] focus:border-[var(--accent-primary)] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="prof-username" className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                            Username
+                          </label>
+                          <input
+                            id="prof-username"
+                            type="text"
+                            value={profileUsername}
+                            onChange={(e) => setProfileUsername(e.target.value)}
+                            placeholder="e.g., ananya-rao"
+                            className="w-full px-3.5 py-2 text-sm font-mono rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)] focus:border-[var(--accent-primary)] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label htmlFor="prof-bio" className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                          Bio (shown on your public profile; email is never shared)
+                        </label>
+                        <textarea
+                          id="prof-bio"
+                          rows={2}
+                          maxLength={280}
+                          value={profileBio}
+                          onChange={(e) => setProfileBio(e.target.value)}
+                          placeholder="What are you learning or sharing?"
+                          className="w-full px-3.5 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)] focus:border-[var(--accent-primary)] focus:outline-none resize-none"
+                        />
+                      </div>
+
+                      <div>
+                        <p className="text-xs font-medium text-[var(--text-muted)] mb-2">
+                          Learning interests (personalizes your Community “For you” feed)
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {KNOWLEDGE_CATEGORIES.map((cat) => {
+                            const active = profileInterests.includes(cat);
+                            return (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() =>
+                                  setProfileInterests((prev) =>
+                                    prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat],
+                                  )
+                                }
+                                className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-[var(--accent-primary)] text-white dark:text-[#0B1220] border-[var(--accent-primary)]'
+                                    : 'bg-[var(--bg-canvas)] text-[var(--text-muted)] border-[var(--border-hairline)] hover:text-[var(--text-heading)]'
+                                }`}
+                              >
+                                {cat}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                         <button
                           type="button"
                           onClick={async () => {
@@ -428,7 +492,65 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                         >
                           Send password reset email
                         </button>
+
+                        <Button
+                          size="sm"
+                          disabled={savingProfile || profileName.trim().length < 2}
+                          onClick={async () => {
+                            setSavingProfile(true);
+                            try {
+                              await updateProfile({
+                                name: profileName.trim(),
+                                ...(profileUsername.trim() ? { username: profileUsername } : {}),
+                                bio: profileBio,
+                                interests: profileInterests,
+                              });
+                              showToast('Profile saved.');
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : 'Could not update profile.', 'info');
+                            } finally {
+                              setSavingProfile(false);
+                            }
+                          }}
+                        >
+                          {savingProfile ? 'Saving…' : 'Save profile'}
+                        </Button>
                       </div>
+
+                      {myPublications.length > 0 && (
+                        <div className="pt-4 border-t border-[var(--border-hairline)] space-y-2.5">
+                          <p className="text-xs font-semibold text-[var(--text-heading)]">
+                            Your published lessons ({myPublications.length})
+                          </p>
+                          <div className="space-y-2">
+                            {myPublications.map((pub) => (
+                              <div
+                                key={pub.id}
+                                className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <Link
+                                    to={`/p/${encodeURIComponent(pub.slug)}`}
+                                    className="font-medium text-[var(--text-heading)] hover:text-[var(--accent-primary)] truncate block"
+                                  >
+                                    {pub.title}
+                                  </Link>
+                                  <span className="text-[11px] text-[var(--text-muted)] capitalize">
+                                    {pub.visibility} · {pub.category}
+                                  </span>
+                                </div>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => openPublish(pub.title, pub.lessonId)}
+                                >
+                                  Manage
+                                </Button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 

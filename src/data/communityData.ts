@@ -7,12 +7,13 @@ export type CommunityPostType =
   | 'AI Podcast'
   | 'Curated Collection';
 
-export type PublicationVisibility = 'private' | 'link' | 'public';
+export type PublicationVisibility = 'private' | 'unlisted' | 'public';
 
 export interface PublicationPermissions {
   audioAccess: boolean;
   originalFileDownload: boolean;
   comments: boolean;
+  saveAccess?: boolean;
 }
 
 export interface CommunityCreator {
@@ -48,6 +49,7 @@ export interface CommunityPost {
   likesCount: number;
   savesCount: number;
   commentsCount: number;
+  slug?: string;
   visibility?: PublicationVisibility;
   permissions?: PublicationPermissions;
   shareUrl?: string;
