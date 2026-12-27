@@ -5,12 +5,32 @@ import { supabase } from './supabase';
 import { downloadOriginalDocument, downloadUserAudio } from './sync';
 
 export type PublicationVisibility = 'private' | 'unlisted' | 'public';
+export type FeedTab =
+  | 'for-you'
+  | 'following'
+  | 'research'
+  | 'study-notes'
+  | 'podcasts'
+  | 'milestones'
+  | 'trending'
+  | 'recent';
 
 export interface PublicationPermissions {
   allowListen: boolean;
   allowDownloadOriginal: boolean;
   allowComments: boolean;
   allowSave: boolean;
+}
+
+export interface ResearchMetadata {
+  authors: string[];
+  abstract: string;
+  publicationYear: number | null;
+  subject: string;
+  institutionName: string;
+  keywords: string[];
+  sourceUrl: string;
+  accessNote: string;
 }
 
 export interface PublicProfile {
@@ -21,8 +41,19 @@ export interface PublicProfile {
   interests: string[];
   avatarUrl?: string;
   createdAt?: string;
-  followersCount: number;
-  followingCount: number;
+  role: 'student' | 'learner' | 'professor' | 'researcher';
+  designation: string;
+  institution: string;
+  department: string;
+  specialisation: string;
+  verified: boolean;
+  profileVisibility: 'public' | 'members' | 'private';
+  activityVisibility: 'public' | 'followers' | 'private';
+  isSuspended?: boolean;
+  restricted?: boolean;
+  activityHidden?: boolean;
+  followersCount: number | null;
+  followingCount: number | null;
   publicationsCount: number;
   viewerFollowing: boolean;
 }
@@ -34,6 +65,12 @@ export interface PublicationAuthorSummary {
   bio?: string;
   interests?: string[];
   avatarUrl?: string;
+  role?: 'student' | 'learner' | 'professor' | 'researcher';
+  designation?: string;
+  institution?: string;
+  department?: string;
+  specialisation?: string;
+  verified?: boolean;
 }
 
 export interface LessonSnapshot {
@@ -53,7 +90,7 @@ export interface SocialPublicationSummary {
   title: string;
   description: string;
   sourceLabel: string;
-  contentType: UniverseExperience['contentType'];
+  contentType: UniverseExperience['contentType'] | string;
   category: KnowledgeCategory;
   language: SupportedLanguage;
   durationSeconds: number;
@@ -64,6 +101,16 @@ export interface SocialPublicationSummary {
   isAiGenerated: boolean;
   visibility: PublicationVisibility;
   permissions: PublicationPermissions;
+  authors?: string[];
+  abstract?: string;
+  publicationYear?: number | null;
+  subject?: string;
+  institutionName?: string;
+  keywords?: string[];
+  sourceUrl?: string;
+  accessNote?: string;
+  removedAt?: string | null;
+  removedReason?: string | null;
   likesCount: number;
   savesCount: number;
   commentsCount: number;
@@ -101,9 +148,12 @@ export interface SocialCollectionItem {
   publicationId: string;
   slug: string;
   title: string;
+  description?: string;
+  contentType?: string;
   category: KnowledgeCategory;
   language: SupportedLanguage;
   durationLabel: string;
+  position: number;
   authorName: string;
   authorUsername: string;
 }
@@ -115,10 +165,16 @@ export interface SocialCollection {
   title: string;
   description: string;
   category: KnowledgeCategory;
+  coverVariant: 'editorial' | 'paper' | 'blueprint';
+  coverAccent: string;
+  visibility: PublicationVisibility;
   isPublic: boolean;
   createdAt: string;
   curatorName: string;
   curatorUsername: string;
+  curatorVerified?: boolean;
+  curatorRole?: string;
+  curatorInstitution?: string;
   items: SocialCollectionItem[];
 }
 
@@ -169,6 +225,11 @@ export function buildProfileShareUrl(origin: string, username: string): string {
   return `${cleanOrigin}/u/${encodeURIComponent(username)}`;
 }
 
+export function buildCollectionShareUrl(origin: string, slug: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  return `${cleanOrigin}/c/${encodeURIComponent(slug)}`;
+}
+
 export function buildSocialShareUrls(params: {
   url: string;
   title: string;
@@ -214,6 +275,55 @@ export function rankForYouPublications<T extends SocialPublicationSummary>(
     return a.idx - b.idx;
   });
   return scored.map((s) => s.item);
+}
+
+export function filterAndSortFeedPublications<T extends SocialPublicationSummary>(
+  items: T[],
+  opts: {
+    tab: FeedTab;
+    interests: string[];
+    preferredLanguage?: string;
+    followedIds: Set<string>;
+    viewerId?: string;
+  },
+): T[] {
+  let list = [...items];
+  const ct = (item: T) => String(item.contentType ?? '').toLowerCase();
+
+  if (opts.tab === 'following') {
+    list = list.filter((p) => opts.followedIds.has(p.ownerId) || (opts.viewerId && p.ownerId === opts.viewerId));
+  } else if (opts.tab === 'research') {
+    list = list.filter((p) => ct(p).includes('research') || ct(p).includes('paper') || ct(p).includes('academic'));
+  } else if (opts.tab === 'study-notes') {
+    list = list.filter(
+      (p) => ct(p).includes('note') || ct(p).includes('lecture') || ct(p).includes('presentation') || ct(p).includes('book'),
+    );
+  } else if (opts.tab === 'podcasts') {
+    list = list.filter((p) => ct(p).includes('podcast') || ct(p).includes('conversation') || ct(p).includes('article'));
+  } else if (opts.tab === 'milestones') {
+    list = list.filter((p) => ct(p).includes('milestone'));
+  }
+
+  if (opts.tab === 'for-you') {
+    return rankForYouPublications(list, {
+      interests: opts.interests,
+      preferredLanguage: opts.preferredLanguage,
+      followedIds: opts.followedIds,
+    });
+  }
+
+  if (opts.tab === 'trending') {
+    list.sort((a, b) => {
+      const engA = a.likesCount + a.savesCount * 2 + a.commentsCount * 2;
+      const engB = b.likesCount + b.savesCount * 2 + b.commentsCount * 2;
+      if (engB !== engA) return engB - engA;
+      return (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+    });
+    return list;
+  }
+
+  list.sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+  return list;
 }
 
 export function nestComments(comments: PublicationComment[]): CommentThreadNode[] {
@@ -275,6 +385,12 @@ function mapPublicationRow(row: any, author?: PublicationAuthorSummary, counts?:
         bio: typeof row.author.bio === 'string' ? row.author.bio : '',
         interests: Array.isArray(row.author.interests) ? row.author.interests.map(String) : [],
         avatarUrl: typeof row.author.avatar_url === 'string' ? row.author.avatar_url : undefined,
+        role: row.author.role ?? 'learner',
+        designation: typeof row.author.designation === 'string' ? row.author.designation : '',
+        institution: typeof row.author.institution === 'string' ? row.author.institution : '',
+        department: typeof row.author.department === 'string' ? row.author.department : '',
+        specialisation: typeof row.author.specialisation === 'string' ? row.author.specialisation : '',
+        verified: Boolean(row.author.verified),
       }
     : {
         id: String(row.owner_id),
@@ -306,6 +422,19 @@ function mapPublicationRow(row: any, author?: PublicationAuthorSummary, counts?:
       allowComments: row.allow_comments !== false,
       allowSave: row.allow_save !== false,
     },
+    authors: Array.isArray(row.authors) ? row.authors.map(String) : [],
+    abstract: typeof row.abstract === 'string' ? row.abstract : '',
+    publicationYear:
+      row.publication_year !== null && row.publication_year !== undefined && Number.isFinite(Number(row.publication_year))
+        ? Number(row.publication_year)
+        : null,
+    subject: typeof row.subject === 'string' ? row.subject : '',
+    institutionName: typeof row.institution_name === 'string' ? row.institution_name : '',
+    keywords: Array.isArray(row.keywords) ? row.keywords.map(String) : [],
+    sourceUrl: typeof row.source_url === 'string' ? row.source_url : '',
+    accessNote: typeof row.access_note === 'string' ? row.access_note : '',
+    removedAt: typeof row.removed_at === 'string' ? row.removed_at : null,
+    removedReason: typeof row.removed_reason === 'string' ? row.removed_reason : null,
     likesCount: counts?.likes ?? Number(row.likes_count ?? 0) ?? 0,
     savesCount: counts?.saves ?? Number(row.saves_count ?? 0) ?? 0,
     commentsCount: counts?.comments ?? Number(row.comments_count ?? 0) ?? 0,
@@ -333,7 +462,7 @@ export async function fetchMyPublicationForLesson(
   const summary = mapPublicationRow(data);
   return {
     ...summary,
-    snapshot: mapSnapshot(data.snapshot, summary.description, summary.contentType),
+    snapshot: mapSnapshot(data.snapshot, summary.description, summary.contentType as UniverseExperience['contentType']),
     publishedAudioPaths:
       data.published_audio_paths && typeof data.published_audio_paths === 'object'
         ? data.published_audio_paths
@@ -383,9 +512,12 @@ export async function publishLessonToSupabase(params: {
   experience: UniverseExperience;
   title: string;
   description: string;
+  contentType?: string;
   category: KnowledgeCategory;
+  language?: SupportedLanguage;
   visibility: PublicationVisibility;
   permissions: PublicationPermissions;
+  research?: Partial<ResearchMetadata>;
   existingPublicationId?: string;
   existingSlug?: string;
 }): Promise<PublicationDetail> {
@@ -471,9 +603,9 @@ export async function publishLessonToSupabase(params: {
     title: title.trim(),
     description: description.trim(),
     source_label: experience.sourceLabel,
-    content_type: experience.contentType,
+    content_type: params.contentType ?? experience.contentType,
     category,
-    language: experience.language,
+    language: params.language ?? experience.language,
     duration_seconds: experience.durationSeconds,
     duration_label: experience.durationLabel,
     cover_variant: experience.coverVariant,
@@ -485,6 +617,14 @@ export async function publishLessonToSupabase(params: {
     allow_download_original: permissions.allowDownloadOriginal,
     allow_comments: permissions.allowComments,
     allow_save: permissions.allowSave,
+    authors: params.research?.authors ?? [],
+    abstract: (params.research?.abstract ?? '').trim(),
+    publication_year: params.research?.publicationYear ?? null,
+    subject: (params.research?.subject ?? '').trim(),
+    institution_name: (params.research?.institutionName ?? '').trim(),
+    keywords: params.research?.keywords ?? [],
+    source_url: (params.research?.sourceUrl ?? '').trim(),
+    access_note: (params.research?.accessNote ?? '').trim(),
     snapshot,
     published_audio_paths: publishedAudioPaths,
     published_original_path: publishedOriginalPath,
@@ -528,7 +668,7 @@ export async function fetchPublicationBySlug(slug: string): Promise<PublicationD
   const summary = mapPublicationRow(data);
   return {
     ...summary,
-    snapshot: mapSnapshot(data.snapshot, summary.description, summary.contentType),
+    snapshot: mapSnapshot(data.snapshot, summary.description, summary.contentType as UniverseExperience['contentType']),
     publishedAudioPaths:
       data.published_audio_paths && typeof data.published_audio_paths === 'object'
         ? data.published_audio_paths
@@ -579,8 +719,21 @@ export async function fetchPublicProfile(username: string): Promise<PublicProfil
     interests: Array.isArray(data.interests) ? data.interests.map(String) : [],
     avatarUrl: typeof data.avatar_url === 'string' ? data.avatar_url : undefined,
     createdAt: typeof data.created_at === 'string' ? data.created_at : undefined,
-    followersCount: Number(data.followers_count ?? 0) || 0,
-    followingCount: Number(data.following_count ?? 0) || 0,
+    role: (data.role ?? 'learner') as PublicProfile['role'],
+    designation: String(data.designation ?? ''),
+    institution: String(data.institution ?? ''),
+    department: String(data.department ?? ''),
+    specialisation: String(data.specialisation ?? ''),
+    verified: Boolean(data.verified),
+    profileVisibility: (data.profile_visibility ?? 'public') as PublicProfile['profileVisibility'],
+    activityVisibility: (data.activity_visibility ?? 'public') as PublicProfile['activityVisibility'],
+    isSuspended: Boolean(data.is_suspended),
+    restricted: Boolean(data.restricted),
+    activityHidden: Boolean(data.activity_hidden),
+    followersCount:
+      data.followers_count !== null && data.followers_count !== undefined ? Number(data.followers_count) : null,
+    followingCount:
+      data.following_count !== null && data.following_count !== undefined ? Number(data.following_count) : null,
     publicationsCount: Number(data.publications_count ?? 0) || 0,
     viewerFollowing: Boolean(data.viewer_following),
   };
@@ -613,11 +766,13 @@ export async function fetchCommunityFeedData(viewerId?: string): Promise<{
       .from('publications')
       .select('*')
       .eq('visibility', 'public')
+      .is('removed_at', null)
       .order('created_at', { ascending: false })
-      .limit(60),
+      .limit(80),
     supabase
       .from('public_profiles')
-      .select('id, username, full_name, bio, interests, avatar_url, created_at')
+      .select('id, username, full_name, bio, interests, avatar_url, created_at, role, designation, institution, department, specialisation, verified, profile_visibility, activity_visibility, is_suspended')
+      .eq('is_suspended', false)
       .order('updated_at', { ascending: false })
       .limit(30),
     viewerId
@@ -643,6 +798,15 @@ export async function fetchCommunityFeedData(viewerId?: string): Promise<{
     interests: Array.isArray(row.interests) ? row.interests.map(String) : [],
     avatarUrl: typeof row.avatar_url === 'string' ? row.avatar_url : undefined,
     createdAt: typeof row.created_at === 'string' ? row.created_at : undefined,
+    role: (row.role ?? 'learner') as PublicProfile['role'],
+    designation: String(row.designation ?? ''),
+    institution: String(row.institution ?? ''),
+    department: String(row.department ?? ''),
+    specialisation: String(row.specialisation ?? ''),
+    verified: Boolean(row.verified),
+    profileVisibility: (row.profile_visibility ?? 'public') as PublicProfile['profileVisibility'],
+    activityVisibility: (row.activity_visibility ?? 'public') as PublicProfile['activityVisibility'],
+    isSuspended: Boolean(row.is_suspended),
     followersCount: 0,
     followingCount: 0,
     publicationsCount: pubCountByOwner.get(String(row.id)) ?? 0,
@@ -671,6 +835,12 @@ async function hydratePublicationSummaries(
       bio: String(row.bio ?? ''),
       interests: Array.isArray(row.interests) ? row.interests.map(String) : [],
       avatarUrl: typeof row.avatar_url === 'string' ? row.avatar_url : undefined,
+      role: row.role ?? 'learner',
+      designation: String(row.designation ?? ''),
+      institution: String(row.institution ?? ''),
+      department: String(row.department ?? ''),
+      specialisation: String(row.specialisation ?? ''),
+      verified: Boolean(row.verified),
     });
   }
 
@@ -679,7 +849,7 @@ async function hydratePublicationSummaries(
     missingOwnerIds.length > 0
       ? supabase
           .from('public_profiles')
-          .select('id, username, full_name, bio, interests, avatar_url')
+          .select('id, username, full_name, bio, interests, avatar_url, role, designation, institution, department, specialisation, verified')
           .in('id', missingOwnerIds)
       : Promise.resolve({ data: [] as any[] }),
     supabase.from('publication_reactions').select('publication_id, user_id').in('publication_id', pubIds),
@@ -699,6 +869,12 @@ async function hydratePublicationSummaries(
       bio: String(row.bio ?? ''),
       interests: Array.isArray(row.interests) ? row.interests.map(String) : [],
       avatarUrl: typeof row.avatar_url === 'string' ? row.avatar_url : undefined,
+      role: row.role ?? 'learner',
+      designation: String(row.designation ?? ''),
+      institution: String(row.institution ?? ''),
+      department: String(row.department ?? ''),
+      specialisation: String(row.specialisation ?? ''),
+      verified: Boolean(row.verified),
     });
   }
 
@@ -847,39 +1023,54 @@ export async function fetchCollections(opts: { ownerId?: string } = {}): Promise
   const ownerIds = Array.from(new Set(cols.map((c: any) => String(c.owner_id))));
 
   const [itemsRes, profsRes] = await Promise.all([
-    supabase.from('collection_items').select('collection_id, publication_id, position').in('collection_id', colIds).order('position', { ascending: true }),
-    supabase.from('public_profiles').select('id, username, full_name').in('id', ownerIds),
+    supabase
+      .from('collection_items')
+      .select('collection_id, publication_id, position')
+      .in('collection_id', colIds)
+      .order('position', { ascending: true }),
+    supabase
+      .from('public_profiles')
+      .select('id, username, full_name, role, institution, verified')
+      .in('id', ownerIds),
   ]);
 
   const pubIds = Array.from(new Set((itemsRes.data ?? []).map((i: any) => String(i.publication_id))));
   const pubsRes = pubIds.length > 0
     ? await supabase
         .from('publications')
-        .select('id, owner_id, slug, title, category, language, duration_label')
+        .select('id, owner_id, slug, title, description, content_type, category, language, duration_label')
         .in('id', pubIds)
     : { data: [] as any[] };
 
   const pubOwnerIds = Array.from(new Set((pubsRes.data ?? []).map((p: any) => String(p.owner_id))));
   const missingAuthors = pubOwnerIds.filter((id) => !ownerIds.includes(id));
   const extraProfsRes = missingAuthors.length > 0
-    ? await supabase.from('public_profiles').select('id, username, full_name').in('id', missingAuthors)
+    ? await supabase
+        .from('public_profiles')
+        .select('id, username, full_name, role, institution, verified')
+        .in('id', missingAuthors)
     : { data: [] as any[] };
 
-  const profMap = new Map<string, { name: string; username: string }>();
+  const profMap = new Map<string, { name: string; username: string; role: string; institution: string; verified: boolean }>();
   for (const p of [...(profsRes.data ?? []), ...(extraProfsRes.data ?? [])]) {
     profMap.set(String(p.id), {
       name: String(p.full_name ?? 'Learner'),
       username: String(p.username ?? ''),
+      role: String(p.role ?? 'learner'),
+      institution: String(p.institution ?? ''),
+      verified: Boolean(p.verified),
     });
   }
 
-  const pubMap = new Map<string, SocialCollectionItem>();
+  const pubMap = new Map<string, Omit<SocialCollectionItem, 'position'>>();
   for (const p of pubsRes.data ?? []) {
     const auth = profMap.get(String(p.owner_id));
     pubMap.set(String(p.id), {
       publicationId: String(p.id),
       slug: String(p.slug),
       title: String(p.title ?? 'Untitled'),
+      description: String(p.description ?? ''),
+      contentType: String(p.content_type ?? 'Study Notes'),
       category: (p.category ?? 'General Knowledge') as KnowledgeCategory,
       language: validLanguage(p.language),
       durationLabel: String(p.duration_label ?? '2:00'),
@@ -894,12 +1085,13 @@ export async function fetchCollections(opts: { ownerId?: string } = {}): Promise
     if (!pubItem) continue;
     const cid = String(item.collection_id);
     const list = itemsByCol.get(cid) ?? [];
-    list.push(pubItem);
+    list.push({ ...pubItem, position: Number(item.position ?? list.length) || 0 });
     itemsByCol.set(cid, list);
   }
 
   return cols.map((c: any) => {
     const curator = profMap.get(String(c.owner_id));
+    const vis = (c.visibility ?? (c.is_public === false ? 'private' : 'public')) as PublicationVisibility;
     return {
       id: String(c.id),
       ownerId: String(c.owner_id),
@@ -907,21 +1099,77 @@ export async function fetchCollections(opts: { ownerId?: string } = {}): Promise
       title: String(c.title ?? 'Untitled collection'),
       description: String(c.description ?? ''),
       category: (c.category ?? 'General Knowledge') as KnowledgeCategory,
-      isPublic: c.is_public !== false,
+      coverVariant: (c.cover_variant ?? 'editorial') as SocialCollection['coverVariant'],
+      coverAccent: String(c.cover_accent ?? '#3478F6'),
+      visibility: vis,
+      isPublic: vis === 'public',
       createdAt: String(c.created_at ?? ''),
       curatorName: curator?.name ?? 'Sutra.fm Learner',
       curatorUsername: curator?.username ?? '',
+      curatorVerified: Boolean(curator?.verified),
+      curatorRole: curator?.role,
+      curatorInstitution: curator?.institution,
       items: itemsByCol.get(String(c.id)) ?? [],
     };
   });
 }
 
+export async function fetchCollectionBySlug(slug: string): Promise<SocialCollection | null> {
+  if (!supabase || !slug) return null;
+  const { data, error } = await supabase.rpc('get_collection_by_slug', { p_slug: slug });
+  if (error) throw new Error(error.message);
+  if (!data) return null;
+  const vis = (data.visibility ?? (data.is_public === false ? 'private' : 'public')) as PublicationVisibility;
+  return {
+    id: String(data.id),
+    ownerId: String(data.owner_id),
+    slug: String(data.slug),
+    title: String(data.title ?? 'Untitled collection'),
+    description: String(data.description ?? ''),
+    category: (data.category ?? 'General Knowledge') as KnowledgeCategory,
+    coverVariant: (data.cover_variant ?? 'editorial') as SocialCollection['coverVariant'],
+    coverAccent: String(data.cover_accent ?? '#3478F6'),
+    visibility: vis,
+    isPublic: vis === 'public',
+    createdAt: String(data.created_at ?? ''),
+    curatorName: String(data.curator?.full_name ?? 'Sutra.fm Learner'),
+    curatorUsername: String(data.curator?.username ?? ''),
+    curatorVerified: Boolean(data.curator?.verified),
+    curatorRole: String(data.curator?.role ?? 'learner'),
+    curatorInstitution: String(data.curator?.institution ?? ''),
+    items: Array.isArray(data.items)
+      ? data.items.map((item: any, idx: number) => ({
+          publicationId: String(item.publication_id),
+          slug: String(item.slug),
+          title: String(item.title ?? 'Untitled'),
+          description: String(item.description ?? ''),
+          contentType: String(item.content_type ?? 'Study Notes'),
+          category: (item.category ?? 'General Knowledge') as KnowledgeCategory,
+          language: validLanguage(item.language),
+          durationLabel: String(item.duration_label ?? '2:00'),
+          position: Number(item.position ?? idx) || 0,
+          authorName: String(item.author_name ?? 'Sutra.fm Learner'),
+          authorUsername: String(item.author_username ?? ''),
+        }))
+      : [],
+  };
+}
+
 export async function createCollection(
   ownerId: string,
-  params: { title: string; description: string; category: KnowledgeCategory; isPublic: boolean },
+  params: {
+    title: string;
+    description: string;
+    category: KnowledgeCategory;
+    isPublic?: boolean;
+    visibility?: PublicationVisibility;
+    coverVariant?: SocialCollection['coverVariant'];
+    coverAccent?: string;
+  },
 ): Promise<SocialCollection> {
   if (!supabase) throw new Error('Supabase is not configured.');
   const slug = slugifyPublicationTitle(params.title);
+  const visibility: PublicationVisibility = params.visibility ?? (params.isPublic === false ? 'private' : 'public');
   const { data, error } = await supabase
     .from('collections')
     .insert({
@@ -930,7 +1178,10 @@ export async function createCollection(
       title: params.title.trim(),
       description: params.description.trim(),
       category: params.category,
-      is_public: params.isPublic,
+      visibility,
+      is_public: visibility === 'public',
+      cover_variant: params.coverVariant ?? 'editorial',
+      cover_accent: params.coverAccent ?? '#3478F6',
     })
     .select('*')
     .single();
@@ -942,12 +1193,46 @@ export async function createCollection(
     title: String(data.title),
     description: String(data.description ?? ''),
     category: (data.category ?? 'General Knowledge') as KnowledgeCategory,
-    isPublic: data.is_public !== false,
+    coverVariant: (data.cover_variant ?? 'editorial') as SocialCollection['coverVariant'],
+    coverAccent: String(data.cover_accent ?? '#3478F6'),
+    visibility,
+    isPublic: visibility === 'public',
     createdAt: String(data.created_at ?? ''),
     curatorName: 'You',
     curatorUsername: '',
     items: [],
   };
+}
+
+export async function updateCollection(
+  ownerId: string,
+  collectionId: string,
+  patch: Partial<{
+    title: string;
+    description: string;
+    category: KnowledgeCategory;
+    visibility: PublicationVisibility;
+    coverVariant: SocialCollection['coverVariant'];
+    coverAccent: string;
+  }>,
+): Promise<void> {
+  if (!supabase) throw new Error('Supabase is not configured.');
+  const payload: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (patch.title !== undefined) payload.title = patch.title.trim();
+  if (patch.description !== undefined) payload.description = patch.description.trim();
+  if (patch.category !== undefined) payload.category = patch.category;
+  if (patch.visibility !== undefined) {
+    payload.visibility = patch.visibility;
+    payload.is_public = patch.visibility === 'public';
+  }
+  if (patch.coverVariant !== undefined) payload.cover_variant = patch.coverVariant;
+  if (patch.coverAccent !== undefined) payload.cover_accent = patch.coverAccent;
+  const { error } = await supabase
+    .from('collections')
+    .update(payload)
+    .eq('id', collectionId)
+    .eq('owner_id', ownerId);
+  if (error) throw new Error(error.message);
 }
 
 export async function deleteCollection(ownerId: string, collectionId: string): Promise<void> {
@@ -960,12 +1245,34 @@ export async function deleteCollection(ownerId: string, collectionId: string): P
   if (error) throw new Error(error.message);
 }
 
-export async function addPublicationToCollection(collectionId: string, publicationId: string): Promise<void> {
+export async function addPublicationToCollection(
+  collectionId: string,
+  publicationId: string,
+  position = 0,
+): Promise<void> {
   if (!supabase) throw new Error('Supabase is not configured.');
   const { error } = await supabase
     .from('collection_items')
-    .upsert({ collection_id: collectionId, publication_id: publicationId }, { onConflict: 'collection_id,publication_id' });
+    .upsert(
+      { collection_id: collectionId, publication_id: publicationId, position },
+      { onConflict: 'collection_id,publication_id' },
+    );
   if (error) throw new Error(error.message);
+}
+
+export async function reorderCollectionItems(
+  collectionId: string,
+  orderedPublicationIds: string[],
+): Promise<void> {
+  if (!supabase) throw new Error('Supabase is not configured.');
+  for (let i = 0; i < orderedPublicationIds.length; i++) {
+    const { error } = await supabase
+      .from('collection_items')
+      .update({ position: i })
+      .eq('collection_id', collectionId)
+      .eq('publication_id', orderedPublicationIds[i]);
+    if (error) throw new Error(error.message);
+  }
 }
 
 export async function removePublicationFromCollection(collectionId: string, publicationId: string): Promise<void> {

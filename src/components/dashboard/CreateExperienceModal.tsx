@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { createLesson, getStatus, parseScanned, synthesize, type LessonResponse } from '../../lib/api';
+import { createLesson, getStatus, parseScanned, synthesize, transcribeAnswer, type LessonResponse } from '../../lib/api';
 import { extractText } from '../../lib/extract';
 import { saveAudio } from '../../lib/audioStore';
 import { downloadOriginalDocument, uploadOriginalDocument, uploadUserAudio } from '../../lib/sync';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AlertCircle, Check, FileText, RefreshCw, RotateCcw, Trash2, Upload, X } from 'lucide-react';
+import { AlertCircle, Check, FileAudio, FileText, Link2, RefreshCw, RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../../data/demoExperiences';
 import {
   KNOWLEDGE_CATEGORIES,
@@ -25,7 +25,9 @@ interface CreateExperienceModalProps {
 }
 
 const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.pptx', '.txt', '.md'];
+const ACCEPTED_AUDIO_EXTENSIONS = ['.mp3', '.wav', '.m4a', '.ogg', '.opus', '.webm'];
 const MAX_SIZE_BYTES = 25 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 4 * 1024 * 1024; // Matches server MAX_UPLOAD for /api/transcribe
 const MAX_SCAN_BYTES = 4 * 1024 * 1024;
 const MAX_SCAN_PAGES = 10;
 const MIN_CHARS = 200;
@@ -156,9 +158,14 @@ export function CreateExperienceModal({
   const { user, isSignedIn } = useDemoAuth();
   const { upsertExperience, markLanguageExplored } = useLearning();
   const abortRef = useRef<AbortController | null>(null);
-  const [mode, setMode] = useState<'file' | 'text'>('file');
+  const [mode, setMode] = useState<'file' | 'text' | 'audio' | 'link'>('file');
   const [pasted, setPasted] = useState('');
+  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkTitle, setLinkTitle] = useState('');
+  const [linkNotes, setLinkNotes] = useState('');
   const [live, setLive] = useState<boolean | null>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
 
   const [isDragging, setIsDragging] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -228,6 +235,20 @@ export function CreateExperienceModal({
     setFile(candidate);
   };
 
+  const validateAudioFile = (candidate: File) => {
+    const lower = candidate.name.toLowerCase();
+    if (!ACCEPTED_AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
+      setError('Please upload an MP3, WAV, M4A, OGG, OPUS, or WEBM audio file.');
+      return;
+    }
+    if (candidate.size > MAX_AUDIO_BYTES) {
+      setError('Audio uploads for transcription are limited to 4 MB.');
+      return;
+    }
+    setError('');
+    setAudioFile(candidate);
+  };
+
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
@@ -256,8 +277,9 @@ export function CreateExperienceModal({
     const targetCategory = useFormMeta ? category : (existing?.category ?? category);
     const sourceLabel =
       (useFormMeta && mode === 'file' && file ? file.name : undefined) ??
+      (useFormMeta && mode === 'audio' && audioFile ? audioFile.name : undefined) ??
       existing?.sourceLabel ??
-      (mode === 'file' && file ? file.name : 'pasted text');
+      (mode === 'file' && file ? file.name : mode === 'audio' && audioFile ? audioFile.name : 'pasted text');
 
     setError('');
     setPhase('processing');
@@ -268,7 +290,12 @@ export function CreateExperienceModal({
     let currentRow: UniverseExperience =
       existing ??
       buildPendingExperience(lessonId, {
-        title: mode === 'file' && file ? file.name.replace(/\.[^.]+$/, '') : 'New audio lesson',
+        title:
+          mode === 'file' && file
+            ? file.name.replace(/\.[^.]+$/, '')
+            : mode === 'audio' && audioFile
+              ? audioFile.name.replace(/\.[^.]+$/, '')
+              : 'New audio lesson',
         source: sourceLabel,
         language: targetLang,
         category: targetCategory,
@@ -290,7 +317,15 @@ export function CreateExperienceModal({
 
       if (!text) {
         saveStatus({ jobStatus: 'reading', jobError: undefined });
-        if (mode === 'file' && file) {
+        if (mode === 'audio' && audioFile) {
+          if (audioFile.size > MAX_AUDIO_BYTES) {
+            throw new Error('Audio uploads for transcription are limited to 4 MB.');
+          }
+          if (remoteUserId && !sourceFilePath) {
+            sourceFilePath = await uploadOriginalDocument(remoteUserId, lessonId, audioFile);
+          }
+          text = await transcribeAnswer(audioFile, targetLang, signal);
+        } else if (mode === 'file' && file) {
           if (remoteUserId && !sourceFilePath) {
             sourceFilePath = await uploadOriginalDocument(remoteUserId, lessonId, file);
           }
@@ -366,6 +401,7 @@ export function CreateExperienceModal({
       saveStatus({ jobStatus: 'ready', jobError: undefined });
       markLanguageExplored(targetLang);
       setFile(null);
+      setAudioFile(null);
       setPasted('');
       setPhase('configure');
       onClose();
@@ -378,7 +414,53 @@ export function CreateExperienceModal({
     }
   };
 
+  const handleSaveExternalReference = () => {
+    const cleanUrl = linkUrl.trim();
+    if (!/^https?:\/\/\S+$/i.test(cleanUrl)) {
+      return setError('Enter a valid http:// or https:// link.');
+    }
+    const title = linkTitle.trim() || cleanUrl;
+    const lessonId = newLessonId();
+    const refExp: UniverseExperience = {
+      id: lessonId,
+      title,
+      sourceLabel: cleanUrl,
+      description:
+        linkNotes.trim() ||
+        'Saved external study reference. Sutra.fm saves links as references only and does not fetch external pages.',
+      contentType: 'Article',
+      category,
+      language,
+      durationSeconds: 0,
+      durationLabel: 'Reference',
+      lastAccessed: new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
+      initialProgress: 0,
+      coverVariant: 'editorial',
+      coverAccent: '#3478F6',
+      takeaways: [],
+      transcripts: { English: '', Hindi: '', Gujarati: '', Tamil: '', Hinglish: '' },
+      quiz: [],
+      socialPosts: { linkedin: '', x: '' },
+      jobStatus: 'ready',
+      sourceUrl: cleanUrl,
+      isReferenceOnly: true,
+    };
+    upsertExperience(refExp);
+    setLinkUrl('');
+    setLinkTitle('');
+    setLinkNotes('');
+    setError('');
+    onClose();
+    onExperienceReady(refExp);
+  };
+
   const handleStart = () => {
+    if (mode === 'link') return handleSaveExternalReference();
+    if (mode === 'audio') {
+      if (!audioFile) return setError('Choose an audio file first (max 4 MB).');
+      if (live === false) return setError('Audio transcription requires a Sarvam API key.');
+      return void runPipeline(activeLesson ?? undefined, true);
+    }
     if (mode === 'file' && !file) return setError('Choose a file first.');
     if (mode === 'text' && pasted.trim().length < MIN_CHARS) {
       return setError(`Paste at least ${MIN_CHARS} characters so there is something to teach.`);
@@ -433,17 +515,86 @@ export function CreateExperienceModal({
 
             {phase === 'configure' ? (
               <div className="p-6 sm:p-7 space-y-6">
-                <div role="group" aria-label="Source" className="inline-flex gap-1 p-1 surface-secondary rounded-xl">
-                  {([['file', 'Upload a file'], ['text', 'Paste text']] as const).map(([id, label]) => (
-                    <button key={id} type="button" aria-pressed={mode === id} onClick={() => { setMode(id); setError(''); }} className={`px-3.5 py-1.5 text-sm font-medium rounded-lg cursor-pointer ${mode === id ? 'surface-card text-[var(--text-heading)]' : 'text-[var(--text-muted)]'}`}>
+                <div role="group" aria-label="Source" className="inline-flex flex-wrap gap-1 p-1 surface-secondary rounded-xl">
+                  {([
+                    ['file', 'Document'],
+                    ['text', 'Paste text'],
+                    ['audio', 'Upload audio'],
+                    ['link', 'External link'],
+                  ] as const).map(([id, label]) => (
+                    <button key={id} type="button" aria-pressed={mode === id} onClick={() => { setMode(id); setError(''); }} className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg cursor-pointer ${mode === id ? 'surface-card text-[var(--text-heading)]' : 'text-[var(--text-muted)]'}`}>
                       {label}
                     </button>
                   ))}
                 </div>
 
                 <input ref={inputRef} type="file" accept={ACCEPTED_EXTENSIONS.join(',')} onChange={(e) => { const picked = e.target.files?.[0]; if (picked) validateFile(picked); e.target.value = ''; }} className="hidden" />
+                <input ref={audioInputRef} type="file" accept={ACCEPTED_AUDIO_EXTENSIONS.join(',')} onChange={(e) => { const picked = e.target.files?.[0]; if (picked) validateAudioFile(picked); e.target.value = ''; }} className="hidden" />
 
-                {mode === 'text' ? (
+                {mode === 'link' ? (
+                  <div className="space-y-3 rounded-2xl surface-secondary p-4">
+                    <div className="flex items-start gap-2.5 text-xs text-[var(--text-muted)]">
+                      <Link2 className="w-4 h-4 text-[var(--accent-primary)] shrink-0 mt-0.5" />
+                      <p>
+                        Saved as a study reference in your library. <strong className="text-[var(--text-heading)]">Sutra.fm does not fetch external links.</strong>
+                      </p>
+                    </div>
+                    <input
+                      type="url"
+                      value={linkUrl}
+                      onChange={(e) => setLinkUrl(e.target.value)}
+                      placeholder="https://arxiv.org/abs/..."
+                      aria-label="External reference URL"
+                      className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                    />
+                    <input
+                      type="text"
+                      value={linkTitle}
+                      onChange={(e) => setLinkTitle(e.target.value)}
+                      placeholder="Title for this reference"
+                      aria-label="Reference title"
+                      className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                    />
+                    <textarea
+                      rows={2}
+                      value={linkNotes}
+                      onChange={(e) => setLinkNotes(e.target.value)}
+                      placeholder="Personal study note (optional)"
+                      className="w-full px-3.5 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)] resize-none"
+                    />
+                  </div>
+                ) : mode === 'audio' ? (
+                  !audioFile ? (
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => audioInputRef.current?.click()}
+                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); audioInputRef.current?.click(); } }}
+                      className="rounded-2xl border-2 border-dashed p-8 text-center transition-colors cursor-pointer border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)]"
+                    >
+                      <div className="w-12 h-12 rounded-2xl surface-card text-[var(--accent-primary)] flex items-center justify-center mx-auto mb-3 soft-elevation">
+                        <FileAudio className="w-5 h-5" />
+                      </div>
+                      <p className="text-sm font-semibold text-[var(--text-heading)]">Upload a lecture recording or voice note</p>
+                      <p className="mt-1 text-xs text-[var(--text-muted)]">
+                        MP3, WAV, M4A, OGG, OPUS or WEBM · <strong>Maximum 4 MB</strong> (current transcription limit). Transcribed with Sarvam Saaras v4.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl surface-secondary p-4 flex items-center justify-between gap-4">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-10 h-10 rounded-xl surface-card text-[var(--accent-primary)] flex items-center justify-center shrink-0">
+                          <FileAudio className="w-5 h-5" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[var(--text-heading)] truncate">{audioFile.name}</p>
+                          <p className="font-mono font-tabular text-xs text-[var(--text-muted)]">{formatSize(audioFile.size)} · max 4 MB</p>
+                        </div>
+                      </div>
+                      <button type="button" onClick={() => setAudioFile(null)} className="p-2 rounded-lg surface-card text-[var(--text-muted)] hover:text-red-500 cursor-pointer" aria-label="Remove audio file"><Trash2 className="w-3.5 h-3.5" /></button>
+                    </div>
+                  )
+                ) : mode === 'text' ? (
                   <textarea value={pasted} onChange={(e) => setPasted(e.target.value)} rows={7} aria-label="Text to learn from" placeholder="Paste notes, an article or a chapter here" className="w-full rounded-2xl p-4 text-sm leading-relaxed bg-[var(--bg-canvas)] border border-[var(--border-strong)] text-[var(--text-main)] resize-y" />
                 ) : !file ? (
                   <motion.div
@@ -500,6 +651,7 @@ export function CreateExperienceModal({
                   </div>
                 </div>
 
+                {mode !== 'link' && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-xs font-medium text-[var(--text-heading)]">Experience style</span>
@@ -520,10 +672,17 @@ export function CreateExperienceModal({
                     ))}
                   </div>
                 </div>
+                )}
 
                 <div className="pt-4 border-t border-[var(--border-hairline)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <p className="text-xs text-[var(--text-muted)]">{live === false ? 'Demo mode: no Sarvam key yet, so lessons are samples built from your text.' : 'Lessons are generated by Sarvam AI and can contain mistakes.'}</p>
-                  <Button onClick={handleStart}>Create lesson</Button>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    {mode === 'link'
+                      ? 'Saved locally or synced as a reference link only.'
+                      : live === false
+                        ? 'Demo mode: no Sarvam key yet, so lessons are samples built from your text.'
+                        : 'Lessons are generated by Sarvam AI and can contain mistakes.'}
+                  </p>
+                  <Button onClick={handleStart}>{mode === 'link' ? 'Save reference' : 'Create lesson'}</Button>
                 </div>
               </div>
             ) : (

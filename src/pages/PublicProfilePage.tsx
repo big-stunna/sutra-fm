@@ -5,13 +5,18 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Bookmark,
+  Building2,
   Check,
+  CheckCircle2,
   Copy,
   Flag,
   FolderKanban,
+  GraduationCap,
   Heart,
   Loader2,
+  Lock,
   MessageSquare,
+  ShieldAlert,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
@@ -22,7 +27,9 @@ import { ReportModal, type ReportTarget } from '../components/social/ReportModal
 import { useCommunity } from '../context/CommunityContext';
 import { useDemoAuth } from '../context/DemoAuthContext';
 import { useToast } from '../context/ToastContext';
+import { USER_ROLE_LABELS } from '../lib/academic';
 import {
+  buildCollectionShareUrl,
   buildProfileShareUrl,
   fetchCollections,
   fetchPublicProfile,
@@ -46,7 +53,7 @@ export function PublicProfilePage() {
   const [collections, setCollections] = useState<SocialCollection[]>([]);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
-  const [activeTab, setActiveTab] = useState<'publications' | 'collections'>('publications');
+  const [activeTab, setActiveTab] = useState<'publications' | 'courses' | 'profile'>('publications');
   const [copiedLink, setCopiedLink] = useState(false);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
 
@@ -73,6 +80,14 @@ export function PublicProfilePage() {
         bio: sampleEd.bio,
         interests: sampleEd.subjects,
         avatarUrl: sampleEd.avatarUrl,
+        role: sampleEd.id === 'ed-ananya' ? 'professor' : sampleEd.id === 'ed-kavya' ? 'researcher' : 'learner',
+        designation: sampleEd.role,
+        institution: sampleEd.institution,
+        department: '',
+        specialisation: sampleEd.subjects.join(', '),
+        verified: false, // Never claim moderator verification in local sample preview
+        profileVisibility: 'public',
+        activityVisibility: 'public',
         followersCount: sampleEd.followersCount,
         followingCount: 0,
         publicationsCount: edPosts.length,
@@ -87,7 +102,7 @@ export function PublicProfilePage() {
           title: p.title,
           description: p.description,
           sourceLabel: p.creatorRole,
-          contentType: 'Study Notes',
+          contentType: p.contentType,
           category: p.category,
           language: 'English',
           durationSeconds: 120,
@@ -133,6 +148,11 @@ export function PublicProfilePage() {
           return;
         }
         setProfile(prof);
+        if (prof.restricted || prof.isSuspended) {
+          setPublications([]);
+          setCollections([]);
+          return;
+        }
         const [pubs, cols] = await Promise.all([
           fetchUserPublicPublications(prof.id, viewerId),
           fetchCollections({ ownerId: prof.id }),
@@ -169,7 +189,8 @@ export function PublicProfilePage() {
         ? {
             ...p,
             viewerFollowing: !prev,
-            followersCount: Math.max(0, p.followersCount + (prev ? -1 : 1)),
+            followersCount:
+              p.followersCount !== null ? Math.max(0, p.followersCount + (prev ? -1 : 1)) : null,
           }
         : p,
     );
@@ -205,9 +226,12 @@ export function PublicProfilePage() {
   };
 
   const isOwnProfile = Boolean(viewerId && profile && viewerId === profile.id);
+  const hasAffiliation = Boolean(
+    profile?.designation || profile?.institution || profile?.department || profile?.specialisation,
+  );
   const initials =
     profile?.fullName
-      .split(' ')
+      ?.split(' ')
       .filter(Boolean)
       .map((s) => s[0])
       .join('')
@@ -254,6 +278,35 @@ export function PublicProfilePage() {
               </Link>
             </div>
           </div>
+        ) : profile.isSuspended && !isOwnProfile ? (
+          <div className="surface-card rounded-3xl p-10 sm:p-14 text-center space-y-4">
+            <ShieldAlert className="w-8 h-8 text-[var(--text-muted)] mx-auto" />
+            <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[var(--text-heading)]">
+              Account suspended
+            </h1>
+            <p className="text-sm text-[var(--text-muted)] max-w-md mx-auto">
+              @{profile.username} is currently suspended and hidden from public view.
+            </p>
+          </div>
+        ) : profile.restricted && !isOwnProfile ? (
+          <div className="surface-card rounded-3xl p-10 sm:p-14 text-center space-y-4">
+            <Lock className="w-8 h-8 text-[var(--text-muted)] mx-auto" />
+            <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[var(--text-heading)]">
+              {profile.profileVisibility === 'members' ? 'Members-only profile' : 'Private profile'}
+            </h1>
+            <p className="text-sm text-[var(--text-muted)] max-w-md mx-auto">
+              {profile.profileVisibility === 'members'
+                ? 'Sign in to view this member’s profile and academic details.'
+                : `@${profile.username} has set their profile visibility to private.`}
+            </p>
+            {profile.profileVisibility === 'members' && (
+              <div className="pt-2">
+                <Link to="/signin">
+                  <Button>Sign in</Button>
+                </Link>
+              </div>
+            )}
+          </div>
         ) : (
           <div className="space-y-8">
             <header className="surface-card rounded-3xl p-6 sm:p-8 soft-elevation space-y-5">
@@ -273,10 +326,47 @@ export function PublicProfilePage() {
                   )}
 
                   <div className="min-w-0">
-                    <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[var(--text-heading)] truncate">
-                      {profile.fullName}
-                    </h1>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[var(--text-heading)] truncate">
+                        {profile.fullName}
+                      </h1>
+                      <span className="px-2 py-0.5 rounded-full surface-secondary border border-[var(--border-hairline)] text-[11px] font-medium text-[var(--text-heading)]">
+                        {USER_ROLE_LABELS[profile.role] ?? 'Learner'}
+                      </span>
+                      {profile.verified ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--accent-success)]/15 border border-[var(--accent-success)]/40 text-[11px] font-semibold text-[var(--accent-success)]">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Verified
+                        </span>
+                      ) : hasAffiliation ? (
+                        <span className="px-2.5 py-0.5 rounded-full surface-secondary border border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)]">
+                          Self-reported affiliation
+                        </span>
+                      ) : null}
+                    </div>
                     <p className="text-xs font-mono text-[var(--text-muted)] mt-0.5">@{profile.username}</p>
+
+                    {(profile.designation || profile.institution) && (
+                      <p className="mt-2 text-xs sm:text-sm font-medium text-[var(--text-heading)] flex flex-wrap items-center gap-x-2 gap-y-1">
+                        {profile.designation && <span>{profile.designation}</span>}
+                        {profile.designation && profile.institution && <span aria-hidden="true">·</span>}
+                        {profile.institution && (
+                          <span className="inline-flex items-center gap-1 text-[var(--text-muted)] font-normal">
+                            <Building2 className="w-3.5 h-3.5 shrink-0" />
+                            {profile.institution}
+                            {profile.department ? `, ${profile.department}` : ''}
+                          </span>
+                        )}
+                      </p>
+                    )}
+
+                    {profile.specialisation && (
+                      <p className="mt-1 text-xs text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                        <GraduationCap className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                        Specialisation: <span className="text-[var(--text-main)]">{profile.specialisation}</span>
+                      </p>
+                    )}
+
                     {profile.bio && (
                       <p className="mt-2.5 text-sm text-[var(--text-main)] leading-relaxed max-w-xl">
                         {profile.bio}
@@ -302,7 +392,7 @@ export function PublicProfilePage() {
                   ) : (
                     <Link to="/dashboard">
                       <Button size="sm" variant="secondary">
-                        Edit profile in Settings
+                        Edit profile in Studio
                       </Button>
                     </Link>
                   )}
@@ -351,22 +441,29 @@ export function PublicProfilePage() {
                   </span>{' '}
                   <span className="text-[var(--text-muted)]">publications</span>
                 </div>
-                <div>
-                  <span className="font-mono font-tabular font-semibold text-sm text-[var(--text-heading)]">
-                    {profile.followersCount}
-                  </span>{' '}
-                  <span className="text-[var(--text-muted)]">followers</span>
-                </div>
-                <div>
-                  <span className="font-mono font-tabular font-semibold text-sm text-[var(--text-heading)]">
-                    {profile.followingCount}
-                  </span>{' '}
-                  <span className="text-[var(--text-muted)]">following</span>
-                </div>
+                {!profile.activityHidden && profile.followersCount !== null && (
+                  <div>
+                    <span className="font-mono font-tabular font-semibold text-sm text-[var(--text-heading)]">
+                      {profile.followersCount}
+                    </span>{' '}
+                    <span className="text-[var(--text-muted)]">followers</span>
+                  </div>
+                )}
+                {!profile.activityHidden && profile.followingCount !== null && (
+                  <div>
+                    <span className="font-mono font-tabular font-semibold text-sm text-[var(--text-heading)]">
+                      {profile.followingCount}
+                    </span>{' '}
+                    <span className="text-[var(--text-muted)]">following</span>
+                  </div>
+                )}
+                {profile.activityHidden && (
+                  <span className="text-[var(--text-muted)]">Activity visibility restricted by user</span>
+                )}
               </div>
             </header>
 
-            <div className="inline-flex items-center gap-1 p-1 surface-card rounded-xl">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 surface-card rounded-xl">
               <button
                 type="button"
                 onClick={() => setActiveTab('publications')}
@@ -380,14 +477,25 @@ export function PublicProfilePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('collections')}
+                onClick={() => setActiveTab('courses')}
                 className={`px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg cursor-pointer ${
-                  activeTab === 'collections'
+                  activeTab === 'courses'
                     ? 'bg-[var(--bg-surface-secondary)] text-[var(--text-heading)]'
                     : 'text-[var(--text-muted)]'
                 }`}
               >
-                Collections ({collections.length})
+                Courses & Collections ({collections.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('profile')}
+                className={`px-3.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg cursor-pointer ${
+                  activeTab === 'profile'
+                    ? 'bg-[var(--bg-surface-secondary)] text-[var(--text-heading)]'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                Academic Details
               </button>
             </div>
 
@@ -453,37 +561,108 @@ export function PublicProfilePage() {
                   ))}
                 </div>
               )
-            ) : collections.length === 0 ? (
-              <div className="surface-card rounded-3xl p-10 text-center">
-                <FolderKanban className="w-6 h-6 text-[var(--text-muted)] mx-auto mb-2" />
-                <p className="font-editorial text-xl text-[var(--text-heading)]">No public collections yet</p>
-              </div>
+            ) : activeTab === 'courses' ? (
+              collections.length === 0 ? (
+                <div className="surface-card rounded-3xl p-10 text-center">
+                  <FolderKanban className="w-6 h-6 text-[var(--text-muted)] mx-auto mb-2" />
+                  <p className="font-editorial text-xl text-[var(--text-heading)]">No public courses yet</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  {collections.map((col) => (
+                    <article key={col.id} className="surface-card rounded-3xl p-6 soft-elevation space-y-3">
+                      <div className="h-2 w-16 rounded-full" style={{ backgroundColor: col.coverAccent }} />
+                      <p className="text-xs font-medium text-[var(--accent-primary)]">
+                        {col.category} · {col.items.length} {col.items.length === 1 ? 'lesson' : 'lessons'}
+                      </p>
+                      <Link to={`/c/${encodeURIComponent(col.slug)}`} className="block group">
+                        <h2 className="font-editorial text-xl font-semibold text-[var(--text-heading)] group-hover:text-[var(--accent-primary)]">
+                          {col.title}
+                        </h2>
+                      </Link>
+                      {col.description && <p className="text-xs text-[var(--text-muted)]">{col.description}</p>}
+                      {col.items.length > 0 && (
+                        <ol className="pt-3 border-t border-[var(--border-hairline)] space-y-1.5 list-decimal list-inside">
+                          {col.items.map((item) => (
+                            <li key={item.publicationId} className="text-xs text-[var(--text-muted)]">
+                              <Link
+                                to={`/p/${encodeURIComponent(item.slug)}`}
+                                className="font-medium text-[var(--text-heading)] hover:text-[var(--accent-primary)]"
+                              >
+                                {item.title}
+                              </Link>
+                            </li>
+                          ))}
+                        </ol>
+                      )}
+                      <div className="pt-2 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const url = buildCollectionShareUrl(window.location.origin, col.slug);
+                            try {
+                              await navigator.clipboard.writeText(url);
+                              showToast('Course link copied.');
+                            } catch {
+                              showToast('Could not copy link.', 'info');
+                            }
+                          }}
+                          className="text-xs font-medium text-[var(--accent-primary)] hover:underline cursor-pointer"
+                        >
+                          Copy course link
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                {collections.map((col) => (
-                  <article key={col.id} className="surface-card rounded-3xl p-6 soft-elevation space-y-3">
-                    <p className="text-xs font-medium text-[var(--accent-primary)]">
-                      {col.category} · {col.items.length} {col.items.length === 1 ? 'lesson' : 'lessons'}
-                    </p>
-                    <h2 className="font-editorial text-xl font-semibold text-[var(--text-heading)]">{col.title}</h2>
-                    {col.description && <p className="text-xs text-[var(--text-muted)]">{col.description}</p>}
-                    {col.items.length > 0 && (
-                      <ul className="pt-3 border-t border-[var(--border-hairline)] space-y-1.5">
-                        {col.items.map((item) => (
-                          <li key={item.publicationId}>
-                            <Link
-                              to={`/p/${encodeURIComponent(item.slug)}`}
-                              className="text-xs font-medium text-[var(--text-heading)] hover:text-[var(--accent-primary)] flex items-center justify-between gap-2"
-                            >
-                              <span className="truncate">{item.title}</span>
-                              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-                            </Link>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </article>
-                ))}
+              <div className="surface-card rounded-3xl p-6 sm:p-8 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="font-editorial text-xl font-semibold text-[var(--text-heading)]">
+                    Academic & Professional Profile
+                  </h2>
+                  {profile.verified ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--accent-success)]/15 text-[11px] font-semibold text-[var(--accent-success)]">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Moderator-verified
+                    </span>
+                  ) : (
+                    <span className="text-xs text-[var(--text-muted)]">Self-reported</span>
+                  )}
+                </div>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                  <div>
+                    <dt className="text-xs text-[var(--text-muted)]">Role</dt>
+                    <dd className="font-medium text-[var(--text-heading)] mt-0.5">
+                      {USER_ROLE_LABELS[profile.role] ?? 'Learner'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-[var(--text-muted)]">Designation</dt>
+                    <dd className="font-medium text-[var(--text-heading)] mt-0.5">
+                      {profile.designation || 'Not specified'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-[var(--text-muted)]">Institution</dt>
+                    <dd className="font-medium text-[var(--text-heading)] mt-0.5">
+                      {profile.institution || 'Not specified'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-[var(--text-muted)]">Department</dt>
+                    <dd className="font-medium text-[var(--text-heading)] mt-0.5">
+                      {profile.department || 'Not specified'}
+                    </dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-xs text-[var(--text-muted)]">Specialisation</dt>
+                    <dd className="font-medium text-[var(--text-heading)] mt-0.5">
+                      {profile.specialisation || 'Not specified'}
+                    </dd>
+                  </div>
+                </dl>
               </div>
             )}
           </div>

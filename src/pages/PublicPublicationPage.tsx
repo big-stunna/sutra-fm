@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   Flag,
   FolderPlus,
   Heart,
@@ -16,6 +17,7 @@ import {
   MessageCircle,
   Pause,
   Play,
+  Scale,
   Share2,
   Sparkles,
   UserCheck,
@@ -33,6 +35,8 @@ import { useDemoAuth } from '../context/DemoAuthContext';
 import { useToast } from '../context/ToastContext';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../data/demoExperiences';
 import { UNIVERSE_EXPERIENCES, type UniverseExperience } from '../data/learningUniverse';
+import { recordPublicationEvent } from '../lib/academic';
+import { bindMediaSession, syncMediaSessionPlaybackState } from '../lib/mediaSession';
 import {
   addPublicationToCollection,
   buildLessonSnapshot,
@@ -106,6 +110,8 @@ export function PublicPublicationPage() {
   const [myCollections, setMyCollections] = useState<SocialCollection[]>([]);
   const [newCollectionTitle, setNewCollectionTitle] = useState('');
   const [savingToCol, setSavingToCol] = useState(false);
+
+  const recordedEventsRef = useRef<Set<string>>(new Set());
 
   const loadComments = useCallback(async () => {
     if (!isSupabaseEnabled || !decodedSlug) return;
@@ -206,6 +212,8 @@ export function PublicPublicationPage() {
           setPublication(pub);
           setLanguage(pub.language);
           setComments(cmts);
+          recordedEventsRef.current = new Set();
+          void recordPublicationEvent(pub.id, 'view');
         }
       })
       .catch(() => {
@@ -263,6 +271,60 @@ export function PublicPublicationPage() {
     el.muted = muted;
   }, [speed, volume, muted, audioUrl]);
 
+  useEffect(() => {
+    if (!publication || !publication.permissions.allowListen) return;
+    return bindMediaSession(
+      {
+        title: publication.title,
+        artist: publication.author.fullName || 'Sutra.fm',
+        album: `${publication.category} · ${language}`,
+        artworkUrl: publication.coverImage,
+      },
+      {
+        onPlay: () => {
+          const el = audioRef.current;
+          if (el && audioUrl) void el.play().catch(() => undefined);
+        },
+        onPause: () => {
+          audioRef.current?.pause();
+        },
+        onSeekBackward: (offset) => {
+          const el = audioRef.current;
+          if (!el) return;
+          const next = Math.max(0, el.currentTime - offset);
+          el.currentTime = next;
+          setElapsed(next);
+        },
+        onSeekForward: (offset) => {
+          const el = audioRef.current;
+          if (!el) return;
+          const maxT = duration || publication.durationSeconds || 0;
+          const next = Math.min(maxT, el.currentTime + offset);
+          el.currentTime = next;
+          setElapsed(next);
+        },
+        onSeekTo: (sec) => {
+          const el = audioRef.current;
+          if (!el) return;
+          const maxT = duration || publication.durationSeconds || 0;
+          const next = Math.max(0, Math.min(maxT, sec));
+          el.currentTime = next;
+          setElapsed(next);
+        },
+      },
+    );
+  }, [publication, language, audioUrl, duration]);
+
+  useEffect(() => {
+    if (!publication || !publication.permissions.allowListen) return;
+    syncMediaSessionPlaybackState({
+      isPlaying,
+      elapsed,
+      duration: duration || publication.durationSeconds || 120,
+      playbackRate: speed,
+    });
+  }, [publication, isPlaying, elapsed, duration, speed]);
+
   const totalSeconds = duration || publication?.durationSeconds || 120;
   const activeTranscript = publication?.snapshot.transcripts[language] ?? '';
   const chapters = useMemo(
@@ -311,6 +373,9 @@ export function PublicPublicationPage() {
       setCopiedLink(true);
       showToast('Share link copied.');
       window.setTimeout(() => setCopiedLink(false), 1800);
+      if (isSupabaseEnabled && publication) {
+        void recordPublicationEvent(publication.id, 'share');
+      }
     } catch {
       showToast('Could not copy link.', 'info');
     }
@@ -595,18 +660,30 @@ export function PublicPublicationPage() {
                     </span>
                   )}
                   <div className="min-w-0">
-                    {publication.author.username && isSupabaseEnabled ? (
-                      <Link
-                        to={`/u/${encodeURIComponent(publication.author.username)}`}
-                        className="text-sm font-semibold text-[var(--text-heading)] hover:text-[var(--accent-primary)] truncate block"
-                      >
-                        {publication.author.fullName}
-                      </Link>
-                    ) : (
-                      <p className="text-sm font-semibold text-[var(--text-heading)] truncate">
-                        {publication.author.fullName}
-                      </p>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {publication.author.username && isSupabaseEnabled ? (
+                        <Link
+                          to={`/u/${encodeURIComponent(publication.author.username)}`}
+                          className="text-sm font-semibold text-[var(--text-heading)] hover:text-[var(--accent-primary)] truncate"
+                        >
+                          {publication.author.fullName}
+                        </Link>
+                      ) : (
+                        <p className="text-sm font-semibold text-[var(--text-heading)] truncate">
+                          {publication.author.fullName}
+                        </p>
+                      )}
+                      {publication.author.verified ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--accent-success)]/15 text-[10px] font-semibold text-[var(--accent-success)]">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Verified
+                        </span>
+                      ) : publication.author.institution ? (
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          · {publication.author.institution} (self-reported)
+                        </span>
+                      ) : null}
+                    </div>
                     <p className="text-xs text-[var(--text-muted)] truncate">
                       {publication.author.username ? `@${publication.author.username} · ` : ''}
                       Published {formatRelativeDate(publication.createdAt)}
@@ -614,7 +691,7 @@ export function PublicPublicationPage() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {isSupabaseEnabled && user.id !== publication.ownerId && (
                     <button
                       type="button"
@@ -633,6 +710,13 @@ export function PublicPublicationPage() {
                       {publication.viewerFollowing ? 'Following' : 'Follow'}
                     </button>
                   )}
+                  <Link
+                    to={`/copyright?url=${encodeURIComponent(shareUrl)}&pubId=${encodeURIComponent(publication.id)}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-surface-secondary)]"
+                  >
+                    <Scale className="w-3.5 h-3.5" />
+                    Copyright
+                  </Link>
                   <button
                     type="button"
                     onClick={() =>
@@ -650,6 +734,47 @@ export function PublicPublicationPage() {
                   </button>
                 </div>
               </div>
+
+              {(publication.abstract || (publication.authors && publication.authors.length > 0) || publication.sourceUrl || publication.accessNote) && (
+                <div className="pt-4 border-t border-[var(--border-hairline)] space-y-2 text-xs">
+                  {publication.authors && publication.authors.length > 0 && (
+                    <p className="text-[var(--text-heading)]">
+                      <span className="text-[var(--text-muted)]">Authors: </span>
+                      {publication.authors.join(', ')}
+                      {publication.publicationYear ? ` (${publication.publicationYear})` : ''}
+                      {publication.institutionName ? ` · ${publication.institutionName}` : ''}
+                    </p>
+                  )}
+                  {publication.abstract && (
+                    <p className="text-[var(--text-muted)] leading-relaxed">{publication.abstract}</p>
+                  )}
+                  {publication.keywords && publication.keywords.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {publication.keywords.map((kw) => (
+                        <span key={kw} className="px-2 py-0.5 rounded-full surface-secondary text-[11px] text-[var(--text-heading)]">
+                          #{kw}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {(publication.sourceUrl || publication.accessNote) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
+                      <span>{publication.accessNote}</span>
+                      {publication.sourceUrl && (
+                        <a
+                          href={publication.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[var(--accent-primary)] hover:underline"
+                        >
+                          Original source
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </header>
 
             {/* Player if permitted */}
@@ -660,14 +785,58 @@ export function PublicPublicationPage() {
                   src={audioUrl || undefined}
                   preload="metadata"
                   onLoadedMetadata={(e) => {
-                    if (Number.isFinite(e.currentTarget.duration)) {
-                      setDuration(e.currentTarget.duration);
+                    const dur = e.currentTarget.duration;
+                    if (Number.isFinite(dur)) {
+                      setDuration(dur);
+                      try {
+                        const saved = Number(localStorage.getItem(`sutra_fm_pub_resume_${publication.id}`) ?? 0);
+                        if (Number.isFinite(saved) && saved > 2 && saved < dur - 2) {
+                          e.currentTarget.currentTime = saved;
+                          setElapsed(saved);
+                        }
+                      } catch {
+                        // ignore
+                      }
                     }
                   }}
-                  onPlay={() => setIsPlaying(true)}
+                  onPlay={() => {
+                    setIsPlaying(true);
+                    if (isSupabaseEnabled && !recordedEventsRef.current.has('listen_start')) {
+                      recordedEventsRef.current.add('listen_start');
+                      void recordPublicationEvent(publication.id, 'listen_start');
+                    }
+                  }}
                   onPause={() => setIsPlaying(false)}
-                  onTimeUpdate={(e) => setElapsed(e.currentTarget.currentTime)}
-                  onEnded={() => setIsPlaying(false)}
+                  onTimeUpdate={(e) => {
+                    const t = e.currentTarget.currentTime;
+                    setElapsed(t);
+                    try {
+                      localStorage.setItem(`sutra_fm_pub_resume_${publication.id}`, String(Math.floor(t)));
+                    } catch {
+                      // ignore
+                    }
+                    if (
+                      isSupabaseEnabled &&
+                      totalSeconds > 0 &&
+                      t / totalSeconds >= 0.9 &&
+                      !recordedEventsRef.current.has('listen_complete')
+                    ) {
+                      recordedEventsRef.current.add('listen_complete');
+                      void recordPublicationEvent(publication.id, 'listen_complete');
+                    }
+                  }}
+                  onEnded={() => {
+                    setIsPlaying(false);
+                    try {
+                      localStorage.removeItem(`sutra_fm_pub_resume_${publication.id}`);
+                    } catch {
+                      // ignore
+                    }
+                    if (isSupabaseEnabled && !recordedEventsRef.current.has('listen_complete')) {
+                      recordedEventsRef.current.add('listen_complete');
+                      void recordPublicationEvent(publication.id, 'listen_complete');
+                    }
+                  }}
                 />
 
                 <div className="flex items-center gap-4">
@@ -1067,7 +1236,18 @@ export function PublicPublicationPage() {
                         <span className="text-xs text-[var(--text-muted)]">
                           {Object.keys(answers).length} / {publication.snapshot.quiz.length} answered
                         </span>
-                        <Button disabled={!allAnswered} onClick={() => setQuizSubmitted(true)}>
+                        <Button
+                          disabled={!allAnswered}
+                          onClick={() => {
+                            setQuizSubmitted(true);
+                            if (isSupabaseEnabled && publication) {
+                              const pct = publication.snapshot.quiz.length > 0
+                                ? Math.round((score / publication.snapshot.quiz.length) * 100)
+                                : 0;
+                              void recordPublicationEvent(publication.id, 'quiz_attempt', pct);
+                            }
+                          }}
+                        >
                           Check score
                         </Button>
                       </div>

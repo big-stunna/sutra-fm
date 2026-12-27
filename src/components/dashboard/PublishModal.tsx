@@ -19,7 +19,7 @@ import { useDemoAuth } from '../../context/DemoAuthContext';
 import { useCommunity } from '../../context/CommunityContext';
 import { useLearning } from '../../context/LearningContext';
 import { useToast } from '../../context/ToastContext';
-import { LANGUAGE_OPTIONS } from '../../data/demoExperiences';
+import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../../data/demoExperiences';
 import { KNOWLEDGE_CATEGORIES, type KnowledgeCategory } from '../../data/learningUniverse';
 import type { CommunityPost, CommunityPostType, PublicationVisibility } from '../../data/communityData';
 import {
@@ -80,6 +80,16 @@ export function PublishModal({
   const [allowDownloadOriginal, setAllowDownloadOriginal] = useState(false);
   const [allowComments, setAllowComments] = useState(true);
   const [allowSave, setAllowSave] = useState(true);
+  // Research metadata
+  const [showResearchFields, setShowResearchFields] = useState(false);
+  const [authorsText, setAuthorsText] = useState('');
+  const [abstractText, setAbstractText] = useState('');
+  const [pubYear, setPubYear] = useState('');
+  const [researchSubject, setResearchSubject] = useState('');
+  const [institutionName, setInstitutionName] = useState('');
+  const [keywordsText, setKeywordsText] = useState('');
+  const [sourceUrl, setSourceUrl] = useState('');
+  const [accessNote, setAccessNote] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [copiedSlug, setCopiedSlug] = useState(false);
@@ -152,6 +162,13 @@ export function PublishModal({
     if (existingRemotePub) {
       setTitle(existingRemotePub.title);
       setDescription(existingRemotePub.description);
+      setContentType(
+        (['Lecture Notes', 'Research Paper', 'Learning Milestone', 'AI Podcast', 'Curated Collection'].includes(
+          String(existingRemotePub.contentType),
+        )
+          ? existingRemotePub.contentType
+          : 'AI Podcast') as CommunityPostType,
+      );
       setCategory(existingRemotePub.category);
       setLanguage(existingRemotePub.language);
       setVisibility(existingRemotePub.visibility);
@@ -159,9 +176,21 @@ export function PublishModal({
       setAllowDownloadOriginal(existingRemotePub.permissions.allowDownloadOriginal);
       setAllowComments(existingRemotePub.permissions.allowComments);
       setAllowSave(existingRemotePub.permissions.allowSave);
+      setAuthorsText((existingRemotePub.authors ?? []).join(', '));
+      setAbstractText(existingRemotePub.abstract ?? '');
+      setPubYear(existingRemotePub.publicationYear ? String(existingRemotePub.publicationYear) : '');
+      setResearchSubject(existingRemotePub.subject ?? '');
+      setInstitutionName(existingRemotePub.institutionName ?? user.institution ?? '');
+      setKeywordsText((existingRemotePub.keywords ?? []).join(', '));
+      setSourceUrl(existingRemotePub.sourceUrl ?? '');
+      setAccessNote(existingRemotePub.accessNote ?? '');
+      setShowResearchFields(
+        existingRemotePub.contentType === 'Research Paper' || Boolean(existingRemotePub.abstract),
+      );
     } else if (selectedLesson) {
       setTitle(selectedLesson.title);
       setDescription(selectedLesson.description);
+      setContentType(selectedLesson.contentType === 'Research Paper' ? 'Research Paper' : 'AI Podcast');
       setCategory(selectedLesson.category);
       setLanguage(selectedLesson.language);
       setVisibility('public');
@@ -169,6 +198,15 @@ export function PublishModal({
       setAllowDownloadOriginal(false);
       setAllowComments(true);
       setAllowSave(true);
+      setAuthorsText('');
+      setAbstractText('');
+      setPubYear('');
+      setResearchSubject(selectedLesson.category);
+      setInstitutionName(user.institution ?? '');
+      setKeywordsText('');
+      setSourceUrl(selectedLesson.sourceUrl ?? '');
+      setAccessNote('');
+      setShowResearchFields(selectedLesson.contentType === 'Research Paper');
     }
   }, [open, isSupabaseEnabled, selectedLessonId, existingRemotePub, selectedLesson]);
 
@@ -203,18 +241,31 @@ export function PublishModal({
       }
       setSubmitting(true);
       try {
+        const parsedYear = pubYear.trim() ? Number(pubYear.trim()) : null;
         const pub = await publishLessonToSupabase({
           ownerId: user.id,
           experience: selectedLesson,
           title,
           description,
+          contentType,
           category,
+          language: language as SupportedLanguage,
           visibility,
           permissions: {
             allowListen,
             allowDownloadOriginal: Boolean(selectedLesson.sourceFilePath) && allowDownloadOriginal,
             allowComments,
             allowSave,
+          },
+          research: {
+            authors: authorsText.split(',').map((s) => s.trim()).filter(Boolean),
+            abstract: abstractText,
+            publicationYear: parsedYear && Number.isFinite(parsedYear) ? parsedYear : null,
+            subject: researchSubject,
+            institutionName,
+            keywords: keywordsText.split(',').map((s) => s.trim()).filter(Boolean),
+            sourceUrl,
+            accessNote,
           },
           existingPublicationId: existingRemotePub?.id,
           existingSlug: existingRemotePub?.slug,
@@ -512,7 +563,7 @@ export function PublishModal({
               </div>
             ) : (
               <div className="p-6 sm:p-7 space-y-6">
-                {isSupabaseEnabled ? (
+                {isSupabaseEnabled && (
                   <div>
                     <label htmlFor="pub-lesson-select" className="block text-xs font-semibold text-[var(--text-heading)] mb-1.5">
                       Lesson to publish
@@ -533,33 +584,36 @@ export function PublishModal({
                       })}
                     </select>
                   </div>
-                ) : (
-                  <div>
-                    <label className="block text-xs font-semibold text-[var(--text-heading)] mb-2">
-                      What are you publishing?
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {PUBLISH_TYPES.map((item) => {
-                        const active = contentType === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => setContentType(item.id)}
-                            className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-[var(--bg-surface-secondary)] border-[var(--accent-primary)]'
-                                : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
-                            }`}
-                          >
-                            <p className="text-xs font-semibold text-[var(--text-heading)]">{item.label}</p>
-                            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">{item.hint}</p>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
                 )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--text-heading)] mb-2">
+                    Publication type
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {PUBLISH_TYPES.map((item) => {
+                      const active = contentType === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setContentType(item.id);
+                            if (item.id === 'Research Paper') setShowResearchFields(true);
+                          }}
+                          className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[var(--bg-surface-secondary)] border-[var(--accent-primary)]'
+                              : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] hover:border-[var(--border-strong)]'
+                          }`}
+                        >
+                          <p className="text-xs font-semibold text-[var(--text-heading)]">{item.label}</p>
+                          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">{item.hint}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 {existingRemotePub && existingRemotePub.visibility !== 'private' && (
                   <div className="rounded-2xl surface-secondary p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -616,7 +670,7 @@ export function PublishModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label htmlFor="pub-cat" className="block text-xs font-semibold text-[var(--text-heading)] mb-1.5">
-                      Subject
+                      Category / Subject
                     </label>
                     <select
                       id="pub-cat"
@@ -629,26 +683,158 @@ export function PublishModal({
                       ))}
                     </select>
                   </div>
-                  {!isSupabaseEnabled && (
-                    <div>
-                      <label htmlFor="pub-lang" className="block text-xs font-semibold text-[var(--text-heading)] mb-1.5">
-                        Language
-                      </label>
-                      <select
-                        id="pub-lang"
-                        value={language}
-                        onChange={(e) => setLanguage(e.target.value)}
-                        className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)] cursor-pointer"
-                      >
-                        {LANGUAGE_OPTIONS.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.label} ({opt.nativeLabel})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
+                  <div>
+                    <label htmlFor="pub-lang" className="block text-xs font-semibold text-[var(--text-heading)] mb-1.5">
+                      Language
+                    </label>
+                    <select
+                      id="pub-lang"
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value)}
+                      className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)] cursor-pointer"
+                    >
+                      {LANGUAGE_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label} ({opt.nativeLabel})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
+
+                {/* Research & Citation Metadata */}
+                {isSupabaseEnabled && (
+                  <div className="rounded-2xl surface-secondary p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--text-heading)]">
+                        Research & citation metadata {contentType === 'Research Paper' ? '(recommended)' : '(optional)'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowResearchFields((v) => !v)}
+                        className="text-xs font-medium text-[var(--accent-primary)] hover:underline cursor-pointer"
+                      >
+                        {showResearchFields ? 'Hide' : 'Edit details'}
+                      </button>
+                    </div>
+                    {showResearchFields && (
+                      <div className="space-y-3 pt-1">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label htmlFor="pub-authors" className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                              Authors (comma-separated)
+                            </label>
+                            <input
+                              id="pub-authors"
+                              type="text"
+                              value={authorsText}
+                              onChange={(e) => setAuthorsText(e.target.value)}
+                              placeholder="e.g., A. Sharma, R. Patel"
+                              className="w-full px-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="pub-year" className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                              Year
+                            </label>
+                            <input
+                              id="pub-year"
+                              type="number"
+                              min={1900}
+                              max={2100}
+                              value={pubYear}
+                              onChange={(e) => setPubYear(e.target.value)}
+                              placeholder="2026"
+                              className="w-full px-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label htmlFor="pub-subject" className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                              Subject / Subfield
+                            </label>
+                            <input
+                              id="pub-subject"
+                              type="text"
+                              value={researchSubject}
+                              onChange={(e) => setResearchSubject(e.target.value)}
+                              placeholder="e.g., Distributed Systems"
+                              className="w-full px-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="pub-inst" className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                              Institution
+                            </label>
+                            <input
+                              id="pub-inst"
+                              type="text"
+                              value={institutionName}
+                              onChange={(e) => setInstitutionName(e.target.value)}
+                              placeholder="University or lab"
+                              className="w-full px-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label htmlFor="pub-abstract" className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                            Abstract
+                          </label>
+                          <textarea
+                            id="pub-abstract"
+                            rows={2}
+                            value={abstractText}
+                            onChange={(e) => setAbstractText(e.target.value)}
+                            placeholder="Paper abstract or summary of findings..."
+                            className="w-full px-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)] resize-none"
+                          />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label htmlFor="pub-keywords" className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                              Keywords (comma-separated)
+                            </label>
+                            <input
+                              id="pub-keywords"
+                              type="text"
+                              value={keywordsText}
+                              onChange={(e) => setKeywordsText(e.target.value)}
+                              placeholder="consensus, raft, fault tolerance"
+                              className="w-full px-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="pub-source-url" className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                              Source link (DOI / arXiv / URL)
+                            </label>
+                            <input
+                              id="pub-source-url"
+                              type="url"
+                              value={sourceUrl}
+                              onChange={(e) => setSourceUrl(e.target.value)}
+                              placeholder="https://..."
+                              className="w-full px-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label htmlFor="pub-access-note" className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                            Access & rights note
+                          </label>
+                          <input
+                            id="pub-access-note"
+                            type="text"
+                            value={accessNote}
+                            onChange={(e) => setAccessNote(e.target.value)}
+                            placeholder="e.g., Open Access CC BY 4.0, or Restricted — citation only"
+                            className="w-full px-3 py-2 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Visibility */}
                 <div>

@@ -3,14 +3,17 @@ import { getStatus, synthesize, transcribeAnswer, translateText } from '../../li
 import { loadAudio, saveAudio } from '../../lib/audioStore';
 import { matchTranscriptToOption, type QuizVoiceMatch } from '../../lib/quizVoice';
 import { downloadOriginalDocument, downloadUserAudio, uploadUserAudio } from '../../lib/sync';
+import { bindMediaSession, syncMediaSessionPlaybackState } from '../../lib/mediaSession';
 import { buildTranscriptChapters, findActiveSegmentIndex } from '../../lib/transcript';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bookmark,
+  BookmarkPlus,
   Check,
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   Loader2,
   Mic,
   Pause,
@@ -19,6 +22,7 @@ import {
   Plus,
   Share2,
   Square,
+  Star,
   Trash2,
   Volume2,
   VolumeX,
@@ -56,6 +60,9 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
     completeQuiz,
     toggleSaveTakeaway,
     toggleBookmarkExperience,
+    toggleFavouriteExperience,
+    addAudioBookmark,
+    removeAudioBookmark,
     deleteUploadedExperience,
     setLessonAudioPath,
     setTranscript,
@@ -160,6 +167,60 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
     el.volume = volume / 100;
     el.muted = muted;
   }, [speed, volume, muted, audioUrl]);
+
+  useEffect(() => {
+    if (!experience || experience.isReferenceOnly) return;
+    return bindMediaSession(
+      {
+        title: experience.title,
+        artist: experience.sourceLabel || 'Sutra.fm',
+        album: `${experience.category} · ${language}`,
+        artworkUrl: experience.coverImage,
+      },
+      {
+        onPlay: () => {
+          const el = audioRef.current;
+          if (el && audioUrl) void el.play().catch(() => undefined);
+        },
+        onPause: () => {
+          audioRef.current?.pause();
+        },
+        onSeekBackward: (offset) => {
+          const el = audioRef.current;
+          if (!el) return;
+          const next = Math.max(0, el.currentTime - offset);
+          el.currentTime = next;
+          setElapsed(next);
+        },
+        onSeekForward: (offset) => {
+          const el = audioRef.current;
+          if (!el) return;
+          const maxT = duration || experience.durationSeconds || 0;
+          const next = Math.min(maxT, el.currentTime + offset);
+          el.currentTime = next;
+          setElapsed(next);
+        },
+        onSeekTo: (sec) => {
+          const el = audioRef.current;
+          if (!el) return;
+          const maxT = duration || experience.durationSeconds || 0;
+          const next = Math.max(0, Math.min(maxT, sec));
+          el.currentTime = next;
+          setElapsed(next);
+        },
+      },
+    );
+  }, [experience, language, audioUrl, duration]);
+
+  useEffect(() => {
+    if (!experience || experience.isReferenceOnly) return;
+    syncMediaSessionPlaybackState({
+      isPlaying,
+      elapsed,
+      duration: duration || experience.durationSeconds || 0,
+      playbackRate: speed,
+    });
+  }, [experience, isPlaying, elapsed, duration, speed]);
 
   const generateAudio = async () => {
     if (!experience || busy) return;
@@ -283,8 +344,10 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
   const activeSegIndex =
     isPlaying || elapsed > 0 ? findActiveSegmentIndex(flatSegments, progressRatio) : -1;
   const notes = state.notesByExperience[experience.id] ?? [];
+  const audioBookmarks = state.bookmarksByExperience[experience.id] ?? [];
   const record = state.records[experience.id];
   const isSavedExperience = state.bookmarkedExperienceIds.includes(experience.id);
+  const isFavExperience = state.favouriteExperienceIds.includes(experience.id);
   const score = experience.quiz.filter((q) => answers[q.id] === q.correctIndex).length;
   const allAnswered = experience.quiz.every((q) => answers[q.id] !== undefined);
 
@@ -489,6 +552,17 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
               )}
               <button
                 type="button"
+                onClick={() => toggleFavouriteExperience(experience.id)}
+                aria-label={isFavExperience ? 'Remove from favourites' : 'Add to favourites'}
+                title={isFavExperience ? 'Remove from favourites' : 'Favourite'}
+                className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${
+                  isFavExperience ? 'bg-[var(--bg-surface-secondary)] border-amber-500/50 text-amber-500' : 'surface-card text-[var(--text-muted)]'
+                }`}
+              >
+                <Star className={`w-4 h-4 ${isFavExperience ? 'fill-current' : ''}`} />
+              </button>
+              <button
+                type="button"
                 onClick={() => toggleBookmarkExperience(experience.id)}
                 aria-label="Bookmark experience"
                 className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${
@@ -563,6 +637,23 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
           />
 
           <div className="p-5 sm:p-7 space-y-6">
+            {experience.isReferenceOnly ? (
+              <div className="surface-card rounded-2xl p-6 space-y-4 soft-elevation">
+                <p className="text-xs font-medium text-[var(--accent-primary)]">Saved external reference</p>
+                <p className="text-sm text-[var(--text-main)] leading-relaxed">{experience.description}</p>
+                {experience.sourceUrl && (
+                  <a
+                    href={experience.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--accent-primary)] hover:underline break-all"
+                  >
+                    Open external source: {experience.sourceUrl}
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                  </a>
+                )}
+              </div>
+            ) : (
             <div className="surface-card rounded-2xl p-5 sm:p-6 soft-elevation">
               <div className="flex flex-col sm:flex-row gap-5 items-start sm:items-center">
                 <ExperienceCover experience={experience} className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl shrink-0" />
@@ -619,6 +710,18 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
                         </button>
                         <input type="range" min={0} max={100} value={muted ? 0 : volume} onChange={(e) => { setMuted(false); setVolume(Number(e.target.value)); }} aria-label="Volume" className="w-16 h-1 accent-[var(--accent-primary)] cursor-pointer" />
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          addAudioBookmark(experience.id, elapsed);
+                          showToast(`Bookmarked @ ${formatTime(elapsed)}.`);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-xs font-medium text-[var(--text-heading)] hover:border-[var(--accent-primary)] cursor-pointer"
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                        Bookmark {formatTime(elapsed)}
+                      </button>
                     </div>
 
                     <button type="button" onClick={() => completeExperience(experience.id)} className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent-success)] cursor-pointer">
@@ -646,7 +749,36 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
                 </div>
                 <span className="text-[11px] text-[var(--text-muted)]">{audioError ? <span role="alert" className="text-red-500">{audioError}</span> : busy ? 'Generating audio…' : live === false ? 'Demo mode: audio is a placeholder tone, not a voice' : audioUrl ? 'Voice by Sarvam Bulbul' : 'Press play to generate audio (uses credits)'}</span>
               </div>
+
+              {audioBookmarks.length > 0 && (
+                <div className="mt-3 pt-3 border-t border-[var(--border-hairline)] flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[var(--text-muted)] mr-1">Bookmarks:</span>
+                  {audioBookmarks.map((bm) => (
+                    <span
+                      key={bm.id}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full surface-secondary border border-[var(--border-hairline)] text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => seek(bm.seconds)}
+                        className="font-mono font-tabular text-[var(--accent-primary)] hover:underline cursor-pointer"
+                      >
+                        {formatTime(bm.seconds)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeAudioBookmark(experience.id, bm.id)}
+                        aria-label={`Remove bookmark at ${formatTime(bm.seconds)}`}
+                        className="text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
+            )}
 
             <div className="inline-flex flex-wrap items-center gap-1 p-1 surface-card rounded-xl">
               {[

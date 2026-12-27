@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { DEMO_AVATAR_URL, type SupportedLanguage } from '../data/demoExperiences';
+import { checkIsModerator, type ActivityVisibility, type ProfileVisibility, type UserRole } from '../lib/academic';
 import { clearAllAudio } from '../lib/audioStore';
 import { isValidUsername, normalizeUsername } from '../lib/social';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -12,6 +13,17 @@ export interface DemoUser {
   username?: string;
   bio?: string;
   interests?: string[];
+  role?: UserRole;
+  designation?: string;
+  institution?: string;
+  department?: string;
+  specialisation?: string;
+  verified?: boolean;
+  profileVisibility?: ProfileVisibility;
+  activityVisibility?: ActivityVisibility;
+  suspendedAt?: string | null;
+  suspendedReason?: string | null;
+  isModerator?: boolean;
   preferredLanguage: SupportedLanguage;
   avatarUrl: string;
   isDemo: boolean;
@@ -35,8 +47,16 @@ interface DemoAuthContextValue {
     username?: string;
     bio?: string;
     interests?: string[];
+    role?: UserRole;
+    designation?: string;
+    institution?: string;
+    department?: string;
+    specialisation?: string;
+    profileVisibility?: ProfileVisibility;
+    activityVisibility?: ActivityVisibility;
     preferredLanguage?: SupportedLanguage;
   }) => Promise<void>;
+  refreshAuthProfile: () => Promise<void>;
   signOut: () => Promise<void>;
   deleteAccount: () => Promise<void>;
   updatePreferredLanguage: (lang: SupportedLanguage) => void;
@@ -87,6 +107,15 @@ function readInitialProfile(): DemoUser {
       ...DEFAULT_DEMO_USER,
       name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name : DEFAULT_DEMO_USER.name,
       email: typeof parsed.email === 'string' && parsed.email.trim() ? parsed.email : DEFAULT_DEMO_USER.email,
+      bio: typeof parsed.bio === 'string' ? parsed.bio : '',
+      role: (parsed.role ?? 'learner') as UserRole,
+      designation: typeof parsed.designation === 'string' ? parsed.designation : '',
+      institution: typeof parsed.institution === 'string' ? parsed.institution : '',
+      department: typeof parsed.department === 'string' ? parsed.department : '',
+      specialisation: typeof parsed.specialisation === 'string' ? parsed.specialisation : '',
+      verified: false,
+      profileVisibility: (parsed.profileVisibility ?? 'public') as ProfileVisibility,
+      activityVisibility: (parsed.activityVisibility ?? 'public') as ActivityVisibility,
       preferredLanguage: validLanguage(parsed.preferredLanguage),
     };
   } catch {
@@ -111,6 +140,14 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
         JSON.stringify({
           name: next.name,
           email: next.email,
+          bio: next.bio,
+          role: next.role,
+          designation: next.designation,
+          institution: next.institution,
+          department: next.department,
+          specialisation: next.specialisation,
+          profileVisibility: next.profileVisibility,
+          activityVisibility: next.activityVisibility,
           preferredLanguage: next.preferredLanguage,
         }),
       );
@@ -129,12 +166,27 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
       let username = '';
       let bio = '';
       let interests: string[] = [];
+      let role: UserRole = 'learner';
+      let designation = '';
+      let institution = '';
+      let department = '';
+      let specialisation = '';
+      let verified = false;
+      let profileVisibility: ProfileVisibility = 'public';
+      let activityVisibility: ActivityVisibility = 'public';
+      let suspendedAt: string | null = null;
+      let suspendedReason: string | null = null;
 
-      const { data: prof } = await supabase
-        .from('profiles')
-        .select('full_name, preferred_language, username, bio, interests')
-        .eq('id', authUser.id)
-        .maybeSingle();
+      const [{ data: prof }, isMod] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select(
+            'full_name, preferred_language, username, bio, interests, role, designation, institution, department, specialisation, verified, profile_visibility, activity_visibility, suspended_at, suspended_reason',
+          )
+          .eq('id', authUser.id)
+          .maybeSingle(),
+        checkIsModerator().catch(() => false),
+      ]);
 
       if (prof) {
         if (typeof prof.full_name === 'string' && prof.full_name.trim()) {
@@ -144,6 +196,20 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
         if (typeof prof.username === 'string') username = prof.username;
         if (typeof prof.bio === 'string') bio = prof.bio;
         if (Array.isArray(prof.interests)) interests = prof.interests.map(String);
+        if (typeof prof.role === 'string') role = prof.role as UserRole;
+        if (typeof prof.designation === 'string') designation = prof.designation;
+        if (typeof prof.institution === 'string') institution = prof.institution;
+        if (typeof prof.department === 'string') department = prof.department;
+        if (typeof prof.specialisation === 'string') specialisation = prof.specialisation;
+        verified = Boolean(prof.verified);
+        if (typeof prof.profile_visibility === 'string') {
+          profileVisibility = prof.profile_visibility as ProfileVisibility;
+        }
+        if (typeof prof.activity_visibility === 'string') {
+          activityVisibility = prof.activity_visibility as ActivityVisibility;
+        }
+        suspendedAt = typeof prof.suspended_at === 'string' ? prof.suspended_at : null;
+        suspendedReason = typeof prof.suspended_reason === 'string' ? prof.suspended_reason : null;
       }
 
       setUser({
@@ -153,6 +219,17 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
         username,
         bio,
         interests,
+        role,
+        designation,
+        institution,
+        department,
+        specialisation,
+        verified,
+        profileVisibility,
+        activityVisibility,
+        suspendedAt,
+        suspendedReason,
+        isModerator: isMod,
         preferredLanguage,
         avatarUrl: DEMO_AVATAR_URL,
         isDemo: false,
@@ -161,6 +238,14 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
+
+  const refreshAuthProfile = useCallback(async () => {
+    if (!supabase || !isSupabaseConfigured) return;
+    const { data } = await supabase.auth.getUser();
+    if (data.user) {
+      await hydrateSupabaseUser(data.user);
+    }
+  }, [hydrateSupabaseUser]);
 
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) {
@@ -289,6 +374,13 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
       username?: string;
       bio?: string;
       interests?: string[];
+      role?: UserRole;
+      designation?: string;
+      institution?: string;
+      department?: string;
+      specialisation?: string;
+      profileVisibility?: ProfileVisibility;
+      activityVisibility?: ActivityVisibility;
       preferredLanguage?: SupportedLanguage;
     }) => {
       const nextName = updates.name !== undefined ? updates.name.trim() || user.name : user.name;
@@ -303,6 +395,13 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
       }
       const nextBio = updates.bio !== undefined ? updates.bio.trim().slice(0, 280) : user.bio;
       const nextInterests = updates.interests !== undefined ? updates.interests : user.interests;
+      const nextRole = updates.role ?? user.role ?? 'learner';
+      const nextDesignation = updates.designation !== undefined ? updates.designation.trim().slice(0, 120) : user.designation;
+      const nextInstitution = updates.institution !== undefined ? updates.institution.trim().slice(0, 160) : user.institution;
+      const nextDepartment = updates.department !== undefined ? updates.department.trim().slice(0, 120) : user.department;
+      const nextSpecialisation = updates.specialisation !== undefined ? updates.specialisation.trim().slice(0, 160) : user.specialisation;
+      const nextProfileVis = updates.profileVisibility ?? user.profileVisibility ?? 'public';
+      const nextActivityVis = updates.activityVisibility ?? user.activityVisibility ?? 'public';
 
       const nextUser: DemoUser = {
         ...user,
@@ -310,6 +409,13 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
         username: nextUsername,
         bio: nextBio,
         interests: nextInterests,
+        role: nextRole,
+        designation: nextDesignation,
+        institution: nextInstitution,
+        department: nextDepartment,
+        specialisation: nextSpecialisation,
+        profileVisibility: nextProfileVis,
+        activityVisibility: nextActivityVis,
         preferredLanguage: nextLang,
       };
 
@@ -324,6 +430,13 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
             ...(updates.username !== undefined && { username: nextUsername }),
             ...(updates.bio !== undefined && { bio: nextBio }),
             ...(updates.interests !== undefined && { interests: nextInterests }),
+            ...(updates.role !== undefined && { role: nextRole }),
+            ...(updates.designation !== undefined && { designation: nextDesignation }),
+            ...(updates.institution !== undefined && { institution: nextInstitution }),
+            ...(updates.department !== undefined && { department: nextDepartment }),
+            ...(updates.specialisation !== undefined && { specialisation: nextSpecialisation }),
+            ...(updates.profileVisibility !== undefined && { profileVisibility: nextProfileVis }),
+            ...(updates.activityVisibility !== undefined && { activityVisibility: nextActivityVis }),
             preferredLanguage: nextLang,
           });
         } catch (err) {
@@ -389,6 +502,7 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
         sendPasswordReset,
         updatePassword,
         updateProfile,
+        refreshAuthProfile,
         signOut,
         deleteAccount,
         updatePreferredLanguage,

@@ -34,6 +34,7 @@ export function Footer() {
               <li><Link to="/signin" className="hover:text-[var(--text-heading)] transition-colors">Sign in</Link></li>
               <li><Link to="/signup" className="hover:text-[var(--text-heading)] transition-colors">Start learning</Link></li>
               <li><Link to="/dashboard" className="hover:text-[var(--text-heading)] transition-colors">Open dashboard</Link></li>
+              <li><Link to="/copyright" className="hover:text-[var(--text-heading)] transition-colors">Copyright complaint</Link></li>
             </ul>
           </div>
 

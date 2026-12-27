@@ -260,21 +260,6 @@ as $$
   );
 $$;
 
--- Counts only: who saved a publication stays private.
-create or replace function public.get_publication_counts(p_ids uuid[])
-returns table (publication_id uuid, likes integer, saves integer)
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select p.id,
-    (select count(*)::int from public.publication_reactions r where r.publication_id = p.id),
-    (select count(*)::int from public.publication_saves s where s.publication_id = p.id)
-  from public.publications p
-  where p.id = any (p_ids) and (p.visibility = 'public' or p.owner_id = auth.uid());
-$$;
-
 -- 3. Follows
 create table if not exists public.follows (
   follower_id uuid not null references auth.users(id) on delete cascade,
@@ -457,6 +442,21 @@ create policy "saves_delete_own"
   for delete
   to authenticated
   using (auth.uid() = user_id);
+
+-- Counts only: who saved a publication stays private.
+create or replace function public.get_publication_counts(p_ids uuid[])
+returns table (publication_id uuid, likes integer, saves integer)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select p.id,
+    (select count(*)::int from public.publication_reactions r where r.publication_id = p.id),
+    (select count(*)::int from public.publication_saves s where s.publication_id = p.id)
+  from public.publications p
+  where p.id = any (p_ids) and (p.visibility = 'public' or p.owner_id = auth.uid());
+$$;
 
 -- 7. Collections and items
 create table if not exists public.collections (

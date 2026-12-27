@@ -3,9 +3,12 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   Award,
   BookMarked,
+  Briefcase,
+  Building2,
   Compass,
   FileText,
   FolderKanban,
+  GraduationCap,
   HelpCircle,
   Home,
   Layers,
@@ -17,6 +20,7 @@ import {
   PanelLeftOpen,
   Plus,
   Settings,
+  ShieldCheck,
   TrendingUp,
   UserCheck,
   Users,
@@ -34,6 +38,10 @@ export type UniverseTab =
   | 'research'
   | 'collections'
   | 'following'
+  | 'studio'
+  | 'classrooms'
+  | 'institutions'
+  | 'moderation'
   | 'achievements'
   | 'knowledge-map'
   | 'flashcards'
@@ -71,6 +79,14 @@ const NAV_GROUPS: {
       { id: 'research', label: 'Research & Resources', icon: FileText },
       { id: 'collections', label: 'Collections', icon: FolderKanban },
       { id: 'following', label: 'Following', icon: UserCheck },
+    ],
+  },
+  {
+    label: 'Academic',
+    items: [
+      { id: 'studio', label: 'Academic Studio', icon: Briefcase },
+      { id: 'classrooms', label: 'Classrooms', icon: GraduationCap },
+      { id: 'institutions', label: 'Institutions', icon: Building2 },
     ],
   },
   {
@@ -205,6 +221,22 @@ export function Sidebar({
         </nav>
 
         <div className="px-3 py-3 border-t border-[var(--border-hairline)] space-y-0.5 shrink-0">
+          {user.isModerator && (
+            <button
+              type="button"
+              onClick={() => handleSelect('moderation')}
+              className={`w-full flex items-center rounded-xl text-[13.5px] font-medium transition-colors cursor-pointer ${
+                isNarrow ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+              } ${
+                activeTab === 'moderation'
+                  ? 'bg-[var(--bg-surface-secondary)] text-[var(--accent-primary)]'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-secondary)] hover:text-[var(--text-heading)]'
+              }`}
+            >
+              <ShieldCheck className="w-[17px] h-[17px] shrink-0" />
+              {!isNarrow && <span>Moderation Queue</span>}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => handleSelect('settings')}

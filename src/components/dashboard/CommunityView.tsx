@@ -39,22 +39,26 @@ import {
 } from '../../data/learningUniverse';
 import {
   addPublicationToCollection,
+  buildCollectionShareUrl,
   buildPublicShareUrl,
   createCollection,
   deleteCollection,
   fetchPublicationComments,
+  filterAndSortFeedPublications,
   formatRelativeDate,
-  rankForYouPublications,
   removePublicationFromCollection,
+  type FeedTab,
   type PublicationComment,
+  type PublicationVisibility,
   type SocialPublicationSummary,
 } from '../../lib/social';
 import { Button } from '../Button';
 import { CommentSection } from '../social/CommentSection';
 import { ReportModal, type ReportTarget } from '../social/ReportModal';
+import { ResearchView } from './ResearchView';
 
 export type CommunityMode = 'feed' | 'research' | 'collections' | 'following';
-type FeedSort = 'for-you' | 'following' | 'recent';
+type FeedSort = FeedTab;
 
 interface CommunityViewProps {
   mode: CommunityMode;
@@ -117,7 +121,8 @@ export function CommunityView({
   const [newColTitle, setNewColTitle] = useState('');
   const [newColDesc, setNewColDesc] = useState('');
   const [newColCat, setNewColCat] = useState<KnowledgeCategory>('Science & Technology');
-  const [newColPublic, setNewColPublic] = useState(true);
+  const [newColVisibility, setNewColVisibility] = useState<PublicationVisibility>('public');
+  const [newColAccent, setNewColAccent] = useState('#3478F6');
   const [creatingCol, setCreatingCol] = useState(false);
   const [pickerPubId, setPickerPubId] = useState<string | null>(null);
 
@@ -131,19 +136,16 @@ export function CommunityView({
 
     if (mode === 'research') {
       list = list.filter((p) => p.contentType === 'Research Paper' || p.contentType === 'Lecture Notes');
-    } else if (mode === 'following' || (mode === 'feed' && feedSort === 'following')) {
+    } else if (mode === 'following') {
       list = list.filter((p) => followedCreatorIds.includes(p.ownerId) || p.ownerId === user.id);
-    } else if (mode === 'feed' && feedSort === 'for-you') {
-      list = rankForYouPublications(list, {
+    } else if (mode === 'feed') {
+      list = filterAndSortFeedPublications(list, {
+        tab: feedSort,
         interests: user.interests ?? [],
         preferredLanguage: user.preferredLanguage,
         followedIds: new Set(followedCreatorIds),
+        viewerId: user.id,
       });
-    }
-
-    if (mode === 'feed' && typeFilter !== 'All') {
-      // Map CommunityPostType filter cleanly when content types match
-      list = list.filter((p) => p.contentType.toLowerCase().includes(typeFilter.toLowerCase()) || p.category.toLowerCase().includes(typeFilter.toLowerCase()));
     }
 
     if (effectiveQuery) {
@@ -163,7 +165,6 @@ export function CommunityView({
     user.id,
     user.interests,
     user.preferredLanguage,
-    typeFilter,
     effectiveQuery,
   ]);
 
@@ -191,8 +192,14 @@ export function CommunityView({
       if (mode === 'following' && !followedCreatorIds.includes(post.creatorId) && !post.isUserPublished) {
         return false;
       }
-      if (mode === 'feed' && feedSort === 'following' && !followedCreatorIds.includes(post.creatorId) && !post.isUserPublished) {
-        return false;
+      if (mode === 'feed') {
+        if (feedSort === 'following' && !followedCreatorIds.includes(post.creatorId) && !post.isUserPublished) {
+          return false;
+        }
+        if (feedSort === 'research' && post.contentType !== 'Research Paper') return false;
+        if (feedSort === 'study-notes' && post.contentType !== 'Lecture Notes') return false;
+        if (feedSort === 'podcasts' && post.contentType !== 'AI Podcast') return false;
+        if (feedSort === 'milestones' && post.contentType !== 'Learning Milestone') return false;
       }
       if (mode === 'feed' && typeFilter !== 'All' && post.contentType !== typeFilter) {
         return false;
@@ -210,6 +217,12 @@ export function CommunityView({
         const bMatch = b.language === user.preferredLanguage ? 1 : 0;
         return bMatch - aMatch || b.likesCount - a.likesCount;
       });
+    } else if (mode === 'feed' && feedSort === 'trending') {
+      list = [...list].sort(
+        (a, b) =>
+          b.likesCount + b.savesCount * 2 + b.commentsCount -
+          (a.likesCount + a.savesCount * 2 + a.commentsCount),
+      );
     }
     return list;
   }, [isLiveSocial, posts, mode, feedSort, typeFilter, followedCreatorIds, effectiveQuery, user.preferredLanguage]);
@@ -274,7 +287,8 @@ export function CommunityView({
         title: newColTitle.trim(),
         description: newColDesc.trim(),
         category: newColCat,
-        isPublic: newColPublic,
+        visibility: newColVisibility,
+        coverAccent: newColAccent,
       });
       setNewColTitle('');
       setNewColDesc('');
@@ -418,10 +432,15 @@ export function CommunityView({
           />
 
           {mode === 'feed' && (
-            <div className="inline-flex items-center gap-1 p-1 surface-card rounded-xl">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 surface-card rounded-xl">
               {[
                 { id: 'for-you' as const, label: 'For you' },
                 { id: 'following' as const, label: 'Following' },
+                { id: 'research' as const, label: 'Research' },
+                { id: 'study-notes' as const, label: 'Study Notes' },
+                { id: 'podcasts' as const, label: 'Podcasts' },
+                { id: 'milestones' as const, label: 'Milestones' },
+                { id: 'trending' as const, label: 'Trending' },
                 { id: 'recent' as const, label: 'Recent' },
               ].map((s) => (
                 <button
@@ -441,6 +460,10 @@ export function CommunityView({
           )}
         </div>
       </div>
+
+      {mode === 'research' ? (
+        <ResearchView globalSearch={effectiveQuery} embedded />
+      ) : null}
 
       {mode === 'feed' && !isLiveSocial && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -462,7 +485,7 @@ export function CommunityView({
       )}
 
       {/* COLLECTIONS VIEW */}
-      {mode === 'collections' ? (
+      {mode === 'research' ? null : mode === 'collections' ? (
         isLiveSocial ? (
           <div className="space-y-6">
             {canInteractLive && (
@@ -526,15 +549,30 @@ export function CommunityView({
                   />
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <label className="inline-flex items-center gap-2 text-xs text-[var(--text-main)] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={newColPublic}
-                      onChange={(e) => setNewColPublic(e.target.checked)}
-                      className="accent-[var(--accent-primary)] rounded"
-                    />
-                    Make collection public
-                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <select
+                      value={newColVisibility}
+                      onChange={(e) => setNewColVisibility(e.target.value as PublicationVisibility)}
+                      aria-label="Collection visibility"
+                      className="px-3 py-1.5 text-xs rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                    >
+                      <option value="public">Public</option>
+                      <option value="unlisted">Unlisted (link only)</option>
+                      <option value="private">Private</option>
+                    </select>
+                    <div className="flex items-center gap-1.5">
+                      {['#3478F6', '#3A9D78', '#6B5CE7', '#D97706'].map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          onClick={() => setNewColAccent(hex)}
+                          aria-label={`Color ${hex}`}
+                          className={`w-5 h-5 rounded-full cursor-pointer border-2 ${newColAccent === hex ? 'border-[var(--text-heading)]' : 'border-transparent'}`}
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </div>
+                  </div>
                   <div className="flex items-center gap-2">
                     <Button variant="secondary" size="sm" onClick={() => setNewColOpen(false)}>
                       Cancel
@@ -572,19 +610,23 @@ export function CommunityView({
                       className="surface-card rounded-3xl p-6 flex flex-col justify-between soft-elevation space-y-4"
                     >
                       <div>
+                        <div className="h-1.5 w-14 rounded-full mb-3" style={{ backgroundColor: col.coverAccent }} />
                         <div className="flex items-center justify-between gap-2 text-xs text-[var(--accent-primary)] font-medium mb-2">
                           <span>
                             {col.category} · {col.items.length} {col.items.length === 1 ? 'lesson' : 'lessons'}
                           </span>
-                          {!col.isPublic && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
-                              <Lock className="w-3 h-3" /> Private
+                          {col.visibility !== 'public' && (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] capitalize">
+                              {col.visibility === 'unlisted' ? <Link2 className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                              {col.visibility}
                             </span>
                           )}
                         </div>
-                        <h2 className="font-editorial text-2xl font-semibold text-[var(--text-heading)] leading-snug">
-                          {col.title}
-                        </h2>
+                        <Link to={`/c/${encodeURIComponent(col.slug)}`} className="block group">
+                          <h2 className="font-editorial text-2xl font-semibold text-[var(--text-heading)] group-hover:text-[var(--accent-primary)] leading-snug">
+                            {col.title}
+                          </h2>
+                        </Link>
                         {col.description && (
                           <p className="mt-2 text-sm text-[var(--text-muted)] leading-relaxed">{col.description}</p>
                         )}
@@ -626,15 +668,32 @@ export function CommunityView({
                         ) : (
                           <span className="font-medium text-[var(--text-heading)] truncate">{col.curatorName}</span>
                         )}
-                        {isOwner && (
+                        <div className="flex items-center gap-3 shrink-0">
                           <button
                             type="button"
-                            onClick={() => void handleDeleteCollection(col.id, col.title)}
-                            className="text-xs text-red-500 hover:underline cursor-pointer shrink-0"
+                            onClick={async () => {
+                              const url = buildCollectionShareUrl(window.location.origin, col.slug);
+                              try {
+                                await navigator.clipboard.writeText(url);
+                                showToast('Collection share link copied.');
+                              } catch {
+                                showToast('Could not copy link.', 'info');
+                              }
+                            }}
+                            className="text-xs text-[var(--accent-primary)] hover:underline cursor-pointer"
                           >
-                            Delete
+                            Share
                           </button>
-                        )}
+                          {isOwner && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteCollection(col.id, col.title)}
+                              className="text-xs text-red-500 hover:underline cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </article>
                   );

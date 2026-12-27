@@ -80,7 +80,15 @@ export interface UniverseExperience {
   jobStyle?: string;
   sourceText?: string;
   sourceFilePath?: string;
+  sourceUrl?: string;
+  isReferenceOnly?: boolean;
   audioPaths?: Partial<Record<SupportedLanguage, string>>;
+}
+
+export interface AudioBookmark {
+  id: string;
+  seconds: number;
+  label: string;
 }
 
 export interface QuestDefinition {

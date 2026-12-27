@@ -29,7 +29,12 @@ import { CreateExperienceModal } from '../components/dashboard/CreateExperienceM
 import { PublishModal } from '../components/dashboard/PublishModal';
 import { ExperiencePlayer } from '../components/dashboard/ExperiencePlayer';
 import { CelebrationOverlay } from '../components/dashboard/CelebrationOverlay';
+import { ProfessionalDashboard } from '../components/dashboard/ProfessionalDashboard';
+import { ClassroomsView } from '../components/dashboard/ClassroomsView';
+import { InstitutionsView } from '../components/dashboard/InstitutionsView';
+import { ModerationView } from '../components/dashboard/ModerationView';
 import { Button } from '../components/Button';
+import type { ActivityVisibility, ProfileVisibility } from '../lib/academic';
 
 interface DashboardProps {
   initialTab?: UniverseTab;
@@ -74,6 +79,8 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
   const [profileUsername, setProfileUsername] = useState(user.username ?? '');
   const [profileBio, setProfileBio] = useState(user.bio ?? '');
   const [profileInterests, setProfileInterests] = useState<string[]>(user.interests ?? []);
+  const [profileVisibility, setProfileVisibility] = useState<ProfileVisibility>(user.profileVisibility ?? 'public');
+  const [activityVisibility, setActivityVisibility] = useState<ActivityVisibility>(user.activityVisibility ?? 'public');
   const [savingProfile, setSavingProfile] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState('');
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
@@ -85,7 +92,9 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
     setProfileUsername(user.username ?? '');
     setProfileBio(user.bio ?? '');
     setProfileInterests(user.interests ?? []);
-  }, [user.name, user.username, user.bio, user.interests]);
+    setProfileVisibility(user.profileVisibility ?? 'public');
+    setActivityVisibility(user.activityVisibility ?? 'public');
+  }, [user.name, user.username, user.bio, user.interests, user.profileVisibility, user.activityVisibility]);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -177,6 +186,20 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
         />
 
         <main className="flex-1 w-full max-w-[1320px] mx-auto px-4 sm:px-8 py-7 sm:py-10">
+          {user.suspendedAt && (
+            <div className="mb-7 surface-secondary border border-red-500/45 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-[var(--text-heading)]">Account suspended</p>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  {user.suspendedReason || 'Publishing and community actions are paused.'}
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => setActiveTab('studio')}>
+                Submit appeal in Studio
+              </Button>
+            </div>
+          )}
+
           {isSupabaseEnabled && isSignedIn && !user.isDemo && localImportCount > 0 && (
             <div className="mb-7 surface-card border-[var(--accent-primary)]/45 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 soft-elevation">
               <div className="flex items-start gap-3">
@@ -288,6 +311,33 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                   onOpenPublish={(title, expId) => openPublish(title, expId)}
                   onOpenExperience={setActiveExperience}
                 />
+              </motion.div>
+            )}
+
+            {activeTab === 'studio' && (
+              <motion.div key="tab-studio" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }}>
+                <ProfessionalDashboard
+                  onOpenPublish={(title, expId) => openPublish(title, expId)}
+                  onOpenCreate={openNewCreate}
+                />
+              </motion.div>
+            )}
+
+            {activeTab === 'classrooms' && (
+              <motion.div key="tab-classrooms" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }}>
+                <ClassroomsView />
+              </motion.div>
+            )}
+
+            {activeTab === 'institutions' && (
+              <motion.div key="tab-institutions" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }}>
+                <InstitutionsView />
+              </motion.div>
+            )}
+
+            {activeTab === 'moderation' && (
+              <motion.div key="tab-moderation" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }}>
+                <ModerationView />
               </motion.div>
             )}
 
@@ -477,6 +527,39 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                         </div>
                       </div>
 
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label htmlFor="settings-prof-vis" className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                            Profile visibility
+                          </label>
+                          <select
+                            id="settings-prof-vis"
+                            value={profileVisibility}
+                            onChange={(e) => setProfileVisibility(e.target.value as ProfileVisibility)}
+                            className="w-full px-3.5 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                          >
+                            <option value="public">Public</option>
+                            <option value="members">Signed-in members only</option>
+                            <option value="private">Private</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor="settings-act-vis" className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                            Learning-activity visibility
+                          </label>
+                          <select
+                            id="settings-act-vis"
+                            value={activityVisibility}
+                            onChange={(e) => setActivityVisibility(e.target.value as ActivityVisibility)}
+                            className="w-full px-3.5 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)]"
+                          >
+                            <option value="public">Public</option>
+                            <option value="followers">Followers only</option>
+                            <option value="private">Private</option>
+                          </select>
+                        </div>
+                      </div>
+
                       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                         <button
                           type="button"
@@ -504,6 +587,8 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                                 ...(profileUsername.trim() ? { username: profileUsername } : {}),
                                 bio: profileBio,
                                 interests: profileInterests,
+                                profileVisibility,
+                                activityVisibility,
                               });
                               showToast('Profile saved.');
                             } catch (err) {

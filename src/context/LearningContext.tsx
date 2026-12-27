@@ -6,6 +6,7 @@ import {
   DAILY_QUEST_BONUS_XP,
   LEVELS,
   UNIVERSE_EXPERIENCES,
+  type AudioBookmark,
   type LevelDefinition,
   type UniverseExperience,
 } from '../data/learningUniverse';
@@ -71,6 +72,8 @@ interface PersistedLearningState {
   savedTakeawayIds: string[];
   rewardedTakeawayIds: string[];
   bookmarkedExperienceIds: string[];
+  favouriteExperienceIds: string[];
+  bookmarksByExperience: Record<string, AudioBookmark[]>;
   languagesExplored: SupportedLanguage[];
   unlockedAchievementIds: string[];
   uploadedItems: UniverseExperience[];
@@ -109,6 +112,8 @@ function buildInitialState(): PersistedLearningState {
     savedTakeawayIds: [],
     rewardedTakeawayIds: [],
     bookmarkedExperienceIds: [],
+    favouriteExperienceIds: [],
+    bookmarksByExperience: {},
     languagesExplored: [],
     unlockedAchievementIds: [],
     uploadedItems: [],
@@ -132,6 +137,11 @@ function loadLocalState(): PersistedLearningState {
       savedTakeawayIds: Array.isArray(parsed.savedTakeawayIds) ? parsed.savedTakeawayIds : [],
       rewardedTakeawayIds: Array.isArray(parsed.rewardedTakeawayIds) ? parsed.rewardedTakeawayIds : [],
       bookmarkedExperienceIds: Array.isArray(parsed.bookmarkedExperienceIds) ? parsed.bookmarkedExperienceIds : [],
+      favouriteExperienceIds: Array.isArray(parsed.favouriteExperienceIds) ? parsed.favouriteExperienceIds : [],
+      bookmarksByExperience:
+        parsed.bookmarksByExperience && typeof parsed.bookmarksByExperience === 'object'
+          ? parsed.bookmarksByExperience
+          : {},
       languagesExplored: Array.isArray(parsed.languagesExplored) ? parsed.languagesExplored : [],
       unlockedAchievementIds: Array.isArray(parsed.unlockedAchievementIds) ? parsed.unlockedAchievementIds : [],
       uploadedItems: Array.isArray(parsed.uploadedItems) ? parsed.uploadedItems : [],
@@ -170,6 +180,9 @@ interface LearningContextValue {
   completeQuiz: (experienceId: string, score: number, answers?: Record<string, number>) => void;
   toggleSaveTakeaway: (takeawayId: string, label: string) => void;
   toggleBookmarkExperience: (experienceId: string) => void;
+  toggleFavouriteExperience: (experienceId: string) => void;
+  addAudioBookmark: (experienceId: string, seconds: number, label?: string) => void;
+  removeAudioBookmark: (experienceId: string, bookmarkId: string) => void;
   markIdeaRevisited: (label: string) => void;
   addExperience: (experience: UniverseExperience) => void;
   upsertExperience: (experience: UniverseExperience) => void;
@@ -231,6 +244,14 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     setRemoteSyncLoading(true);
     const localSnapshot = loadLocalState();
 
+    let localBookmarks: Record<string, AudioBookmark[]> = {};
+    try {
+      const rawBm = localStorage.getItem(`sutra_fm_audio_bookmarks_${remoteUserId}`);
+      if (rawBm) localBookmarks = JSON.parse(rawBm);
+    } catch {
+      localBookmarks = {};
+    }
+
     loadRemoteLearningData(remoteUserId)
       .then((bundle) => {
         if (!active || !bundle) return;
@@ -242,6 +263,8 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           savedTakeawayIds: bundle.profile.savedTakeawayIds,
           rewardedTakeawayIds: bundle.profile.rewardedTakeawayIds,
           bookmarkedExperienceIds: bundle.profile.bookmarkedExperienceIds,
+          favouriteExperienceIds: bundle.profile.favouriteExperienceIds,
+          bookmarksByExperience: localBookmarks,
           languagesExplored: bundle.profile.languagesExplored,
           unlockedAchievementIds: bundle.profile.unlockedAchievementIds,
           uploadedItems: bundle.lessons,
@@ -293,6 +316,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           savedTakeawayIds: snapshot.savedTakeawayIds,
           rewardedTakeawayIds: snapshot.rewardedTakeawayIds,
           bookmarkedExperienceIds: snapshot.bookmarkedExperienceIds,
+          favouriteExperienceIds: snapshot.favouriteExperienceIds,
         }).catch(() => undefined);
         if (changedLessonId && changedLessonId.startsWith('up-')) {
           const lesson = snapshot.uploadedItems.find((l) => l.id === changedLessonId);
@@ -324,6 +348,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         savedTakeawayIds: draft.savedTakeawayIds,
         rewardedTakeawayIds: draft.rewardedTakeawayIds,
         bookmarkedExperienceIds: draft.bookmarkedExperienceIds,
+        favouriteExperienceIds: draft.favouriteExperienceIds,
       }).catch(() => undefined);
     },
     [remoteUserId],
@@ -828,6 +853,71 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     [syncProfileNow],
   );
 
+  const toggleFavouriteExperience = useCallback(
+    (experienceId: string) => {
+      setPersisted((prev) => {
+        const exists = prev.favouriteExperienceIds.includes(experienceId);
+        const next = {
+          ...prev,
+          favouriteExperienceIds: exists
+            ? prev.favouriteExperienceIds.filter((id) => id !== experienceId)
+            : [experienceId, ...prev.favouriteExperienceIds],
+        };
+        syncProfileNow(next);
+        return next;
+      });
+    },
+    [syncProfileNow],
+  );
+
+  const addAudioBookmark = useCallback(
+    (experienceId: string, seconds: number, label = '') => {
+      const cleanSec = Math.max(0, Math.floor(seconds));
+      const bm: AudioBookmark = {
+        id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        seconds: cleanSec,
+        label: label.trim() || `Bookmark @ ${Math.floor(cleanSec / 60)}:${String(cleanSec % 60).padStart(2, '0')}`,
+      };
+      setPersisted((prev) => {
+        const current = prev.bookmarksByExperience[experienceId] ?? [];
+        const updatedMap = {
+          ...prev.bookmarksByExperience,
+          [experienceId]: [...current, bm].sort((a, b) => a.seconds - b.seconds),
+        };
+        if (remoteUserId) {
+          try {
+            localStorage.setItem(`sutra_fm_audio_bookmarks_${remoteUserId}`, JSON.stringify(updatedMap));
+          } catch {
+            // ignore
+          }
+        }
+        return { ...prev, bookmarksByExperience: updatedMap };
+      });
+    },
+    [remoteUserId],
+  );
+
+  const removeAudioBookmark = useCallback(
+    (experienceId: string, bookmarkId: string) => {
+      setPersisted((prev) => {
+        const current = prev.bookmarksByExperience[experienceId] ?? [];
+        const updatedMap = {
+          ...prev.bookmarksByExperience,
+          [experienceId]: current.filter((b) => b.id !== bookmarkId),
+        };
+        if (remoteUserId) {
+          try {
+            localStorage.setItem(`sutra_fm_audio_bookmarks_${remoteUserId}`, JSON.stringify(updatedMap));
+          } catch {
+            // ignore
+          }
+        }
+        return { ...prev, bookmarksByExperience: updatedMap };
+      });
+    },
+    [remoteUserId],
+  );
+
   const markIdeaRevisited = useCallback(
     (label: string) => {
       setPersisted((prev) => {
@@ -1099,6 +1189,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         savedTakeawayIds: [],
         rewardedTakeawayIds: [],
         bookmarkedExperienceIds: [],
+        favouriteExperienceIds: [],
       }).catch(() => undefined);
     }
     const fresh = buildInitialState();
@@ -1163,6 +1254,9 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         completeQuiz,
         toggleSaveTakeaway,
         toggleBookmarkExperience,
+        toggleFavouriteExperience,
+        addAudioBookmark,
+        removeAudioBookmark,
         markIdeaRevisited,
         addExperience,
         upsertExperience,

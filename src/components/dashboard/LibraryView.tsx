@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, Grid, List, Plus, RotateCcw, Share2, Trash2 } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Grid, List, Plus, RotateCcw, Share2, Star, Trash2 } from 'lucide-react';
 import { useCommunity } from '../../context/CommunityContext';
 import { useLearning } from '../../context/LearningContext';
 import { useToast } from '../../context/ToastContext';
@@ -17,11 +17,11 @@ interface LibraryViewProps {
   onPublishExperience?: (exp: UniverseExperience) => void;
 }
 
-type LibraryFilter = 'all' | 'uploaded' | 'saved' | 'takeaways';
+type LibraryFilter = 'all' | 'uploaded' | 'saved' | 'favourites' | 'completed' | 'takeaways';
 
 export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRetryExperience, onPublishExperience }: LibraryViewProps) {
   const { isLiveSocial, myPublications, posts } = useCommunity();
-  const { allExperiences, state, deleteUploadedExperience } = useLearning();
+  const { allExperiences, state, deleteUploadedExperience, toggleFavouriteExperience } = useLearning();
   const { showToast } = useToast();
   const [filter, setFilter] = useState<LibraryFilter>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
@@ -33,6 +33,8 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
     let list = [...allExperiences];
     if (filter === 'uploaded') list = list.filter((e) => e.id.startsWith('up-'));
     else if (filter === 'saved') list = list.filter((e) => state.bookmarkedExperienceIds.includes(e.id));
+    else if (filter === 'favourites') list = list.filter((e) => state.favouriteExperienceIds.includes(e.id));
+    else if (filter === 'completed') list = list.filter((e) => Boolean(state.records[e.id]?.completed));
     if (q) {
       list = list.filter(
         (e) =>
@@ -44,7 +46,7 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
     if (sortBy === 'title') list.sort((a, b) => a.title.localeCompare(b.title));
     if (sortBy === 'duration') list.sort((a, b) => a.durationSeconds - b.durationSeconds);
     return list;
-  }, [allExperiences, filter, globalSearch, sortBy, state.bookmarkedExperienceIds]);
+  }, [allExperiences, filter, globalSearch, sortBy, state.bookmarkedExperienceIds, state.favouriteExperienceIds, state.records]);
 
   const confirmDelete = () => {
     if (!pendingDelete) return;
@@ -97,6 +99,8 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
             { id: 'all', label: 'All content' },
             { id: 'uploaded', label: `Uploaded (${state.uploadedItems.length})` },
             { id: 'saved', label: `Saved (${state.bookmarkedExperienceIds.length})` },
+            { id: 'favourites', label: `Favourites (${state.favouriteExperienceIds.length})` },
+            { id: 'completed', label: `Completed (${allExperiences.filter((e) => state.records[e.id]?.completed).length})` },
             { id: 'takeaways', label: `Takeaways (${state.savedTakeawayIds.length})` },
           ].map((tab) => (
             <button
@@ -146,7 +150,11 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
               ? 'No uploaded lessons yet'
               : filter === 'saved'
                 ? 'No bookmarked lessons yet'
-                : 'Nothing matches your search'}
+                : filter === 'favourites'
+                  ? 'No favourite lessons yet'
+                  : filter === 'completed'
+                    ? 'No completed lessons yet'
+                    : 'Nothing matches your search'}
           </p>
           <p className="text-xs text-[var(--text-muted)]">
             {filter === 'uploaded'
@@ -159,6 +167,8 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {items.map((exp) => {
             const pct = state.records[exp.id]?.progress ?? 0;
+            const isCompleted = Boolean(state.records[exp.id]?.completed);
+            const isFav = state.favouriteExperienceIds.includes(exp.id);
             const isUploaded = exp.id.startsWith('up-');
             const isFailed = exp.jobStatus === 'failed';
             const isInJob = exp.jobStatus && exp.jobStatus !== 'ready' && exp.jobStatus !== 'failed';
@@ -174,6 +184,17 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
                     {!isUploaded && (
                       <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--border-strong)] text-[10px] font-semibold text-[var(--text-heading)]">
                         Sample
+                      </span>
+                    )}
+                    {exp.isReferenceOnly && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--border-hairline)] text-[10px] font-semibold text-[var(--text-heading)]">
+                        Reference
+                      </span>
+                    )}
+                    {isCompleted && (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[var(--accent-success)]">
+                        <CheckCircle2 className="w-3 h-3" />
+                        Done
                       </span>
                     )}
                     {pub && (
@@ -204,9 +225,18 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
                 </button>
                 <div className="mt-4 pt-3 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs">
                   <span className="font-mono font-tabular text-[var(--text-muted)]">
-                    {isFailed ? 'Ready to retry' : `${pct}% complete`}
+                    {isFailed ? 'Ready to retry' : exp.isReferenceOnly ? 'External link' : `${pct}% complete`}
                   </span>
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleFavouriteExperience(exp.id)}
+                      aria-label={isFav ? `Remove ${exp.title} from favourites` : `Add ${exp.title} to favourites`}
+                      title={isFav ? 'Remove from favourites' : 'Add to favourites'}
+                      className={`p-1 rounded cursor-pointer ${isFav ? 'text-amber-500' : 'text-[var(--text-muted)] hover:text-amber-500'}`}
+                    >
+                      <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                    </button>
                     {isUploaded && !isFailed && !isInJob && onPublishExperience && (
                       <button
                         type="button"
@@ -277,8 +307,16 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRe
                     </p>
                   </div>
                 </div>
-                <div className="flex items-center gap-4 shrink-0">
+                <div className="flex items-center gap-3 shrink-0">
                   <span className="font-mono font-tabular text-xs font-medium text-[var(--text-heading)]">{pct}%</span>
+                  <button
+                    type="button"
+                    onClick={() => toggleFavouriteExperience(exp.id)}
+                    aria-label={state.favouriteExperienceIds.includes(exp.id) ? `Remove ${exp.title} from favourites` : `Add ${exp.title} to favourites`}
+                    className={`p-1 rounded cursor-pointer ${state.favouriteExperienceIds.includes(exp.id) ? 'text-amber-500' : 'text-[var(--text-muted)] hover:text-amber-500'}`}
+                  >
+                    <Star className={`w-4 h-4 ${state.favouriteExperienceIds.includes(exp.id) ? 'fill-current' : ''}`} />
+                  </button>
                   {isUploaded && !isFailed && onPublishExperience && (
                     <button
                       type="button"

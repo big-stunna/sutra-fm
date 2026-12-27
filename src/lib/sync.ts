@@ -13,6 +13,16 @@ export interface RemoteProfileSnapshot {
   username: string;
   bio: string;
   interests: string[];
+  role: 'student' | 'learner' | 'professor' | 'researcher';
+  designation: string;
+  institution: string;
+  department: string;
+  specialisation: string;
+  verified: boolean;
+  profileVisibility: 'public' | 'members' | 'private';
+  activityVisibility: 'public' | 'followers' | 'private';
+  suspendedAt: string | null;
+  suspendedReason: string | null;
   preferredLanguage: SupportedLanguage;
   dailyGoalMinutes: number;
   xp: number;
@@ -21,6 +31,7 @@ export interface RemoteProfileSnapshot {
   savedTakeawayIds: string[];
   rewardedTakeawayIds: string[];
   bookmarkedExperienceIds: string[];
+  favouriteExperienceIds: string[];
   sampleRecords: Record<string, ProgressRecord>;
   dailyStats: Record<string, DailyActivityStat>;
 }
@@ -88,6 +99,8 @@ function rowToExperience(row: any): UniverseExperience {
     jobStyle: typeof row.style === 'string' ? row.style : undefined,
     sourceText: typeof row.source_text === 'string' ? row.source_text : undefined,
     sourceFilePath: typeof row.source_file_path === 'string' ? row.source_file_path : undefined,
+    sourceUrl: typeof content.sourceUrl === 'string' ? content.sourceUrl : undefined,
+    isReferenceOnly: Boolean(content.isReferenceOnly),
     audioPaths: row.audio_paths && typeof row.audio_paths === 'object' ? row.audio_paths : {},
   };
 }
@@ -118,6 +131,8 @@ function experienceToRow(userId: string, exp: UniverseExperience, rec?: Progress
       transcripts: exp.transcripts,
       quiz: exp.quiz,
       socialPosts: exp.socialPosts,
+      ...(exp.sourceUrl ? { sourceUrl: exp.sourceUrl } : {}),
+      ...(exp.isReferenceOnly ? { isReferenceOnly: true } : {}),
     },
     progress: rec?.progress ?? 0,
     completed: rec?.completed ?? false,
@@ -195,6 +210,16 @@ export async function loadRemoteLearningData(userId: string): Promise<RemoteLear
       username: String(prof?.username ?? ''),
       bio: String(prof?.bio ?? ''),
       interests: Array.isArray(prof?.interests) ? prof.interests.map(String) : [],
+      role: (prof?.role ?? 'learner') as RemoteProfileSnapshot['role'],
+      designation: String(prof?.designation ?? ''),
+      institution: String(prof?.institution ?? ''),
+      department: String(prof?.department ?? ''),
+      specialisation: String(prof?.specialisation ?? ''),
+      verified: Boolean(prof?.verified),
+      profileVisibility: (prof?.profile_visibility ?? 'public') as RemoteProfileSnapshot['profileVisibility'],
+      activityVisibility: (prof?.activity_visibility ?? 'public') as RemoteProfileSnapshot['activityVisibility'],
+      suspendedAt: typeof prof?.suspended_at === 'string' ? prof.suspended_at : null,
+      suspendedReason: typeof prof?.suspended_reason === 'string' ? prof.suspended_reason : null,
       preferredLanguage: validLanguage(prof?.preferred_language),
       dailyGoalMinutes: Number(prof?.daily_goal_minutes ?? 30) || 30,
       xp: Number(prof?.xp ?? 0) || 0,
@@ -203,6 +228,7 @@ export async function loadRemoteLearningData(userId: string): Promise<RemoteLear
       savedTakeawayIds: Array.isArray(prof?.saved_takeaway_ids) ? prof.saved_takeaway_ids : [],
       rewardedTakeawayIds: Array.isArray(prof?.rewarded_takeaway_ids) ? prof.rewarded_takeaway_ids : [],
       bookmarkedExperienceIds: Array.isArray(prof?.bookmarked_experience_ids) ? prof.bookmarked_experience_ids : [],
+      favouriteExperienceIds: Array.isArray(prof?.favourite_experience_ids) ? prof.favourite_experience_ids : [],
       sampleRecords:
         prof?.sample_records && typeof prof.sample_records === 'object' ? prof.sample_records : {},
       dailyStats: prof?.daily_stats && typeof prof.daily_stats === 'object' ? prof.daily_stats : {},
@@ -222,6 +248,13 @@ export async function upsertRemoteProfileStats(
     username: string;
     bio: string;
     interests: string[];
+    role: 'student' | 'learner' | 'professor' | 'researcher';
+    designation: string;
+    institution: string;
+    department: string;
+    specialisation: string;
+    profileVisibility: 'public' | 'members' | 'private';
+    activityVisibility: 'public' | 'followers' | 'private';
     preferredLanguage: SupportedLanguage;
     dailyGoalMinutes: number;
     xp: number;
@@ -230,6 +263,7 @@ export async function upsertRemoteProfileStats(
     savedTakeawayIds: string[];
     rewardedTakeawayIds: string[];
     bookmarkedExperienceIds: string[];
+    favouriteExperienceIds: string[];
     sampleRecords: Record<string, ProgressRecord>;
     dailyStats: Record<string, DailyActivityStat>;
   }>,
@@ -240,6 +274,13 @@ export async function upsertRemoteProfileStats(
   if (patch.username !== undefined) payload.username = patch.username;
   if (patch.bio !== undefined) payload.bio = patch.bio;
   if (patch.interests !== undefined) payload.interests = patch.interests;
+  if (patch.role !== undefined) payload.role = patch.role;
+  if (patch.designation !== undefined) payload.designation = patch.designation;
+  if (patch.institution !== undefined) payload.institution = patch.institution;
+  if (patch.department !== undefined) payload.department = patch.department;
+  if (patch.specialisation !== undefined) payload.specialisation = patch.specialisation;
+  if (patch.profileVisibility !== undefined) payload.profile_visibility = patch.profileVisibility;
+  if (patch.activityVisibility !== undefined) payload.activity_visibility = patch.activityVisibility;
   if (patch.preferredLanguage !== undefined) payload.preferred_language = patch.preferredLanguage;
   if (patch.dailyGoalMinutes !== undefined) payload.daily_goal_minutes = patch.dailyGoalMinutes;
   if (patch.xp !== undefined) payload.xp = patch.xp;
@@ -248,6 +289,7 @@ export async function upsertRemoteProfileStats(
   if (patch.savedTakeawayIds !== undefined) payload.saved_takeaway_ids = patch.savedTakeawayIds;
   if (patch.rewardedTakeawayIds !== undefined) payload.rewarded_takeaway_ids = patch.rewardedTakeawayIds;
   if (patch.bookmarkedExperienceIds !== undefined) payload.bookmarked_experience_ids = patch.bookmarkedExperienceIds;
+  if (patch.favouriteExperienceIds !== undefined) payload.favourite_experience_ids = patch.favouriteExperienceIds;
   if (patch.sampleRecords !== undefined) payload.sample_records = patch.sampleRecords;
   if (patch.dailyStats !== undefined) payload.daily_stats = patch.dailyStats;
 
