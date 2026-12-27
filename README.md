@@ -1,32 +1,49 @@
 # Sutra.fm
 
-Turns a PDF or pasted text into a spoken lesson with a transcript, takeaways, a 3-question quiz and a social post, in English, Hindi, Gujarati, Tamil or Hinglish.
+Turns a PDF, DOCX, PPTX, or pasted text into a spoken lesson with a transcript, takeaways, a 3-question quiz (with optional spoken answers), flashcards, and a social post, in English, Hindi, Gujarati, Tamil or Hinglish.
 
 ## Run
 ```bash
 bun install
 bun run dev        # http://localhost:3000, demo mode without a key
-bun run test       # backend tests against a fake Sarvam
+bun run test       # backend & logic tests against fake Sarvam/Supabase
 ```
 
-## Go live
+## Go live (Sarvam AI)
 ```bash
 cp .env.example .env   # then paste your key after SARVAM_API_KEY=
 ```
 Restart `bun run dev`. On Vercel, add `SARVAM_API_KEY` under Project → Settings → Environment Variables and redeploy.
 
+## Optional Supabase setup (accounts, database sync, and file storage)
+Without Supabase env vars, Sutra.fm runs in local browser mode (localStorage + IndexedDB, demo sign-in, and "Try without an account").
+
+To enable real accounts and cross-device sync:
+1. Create a new project at [supabase.com](https://supabase.com).
+2. Open the **SQL Editor** in your Supabase dashboard, paste the contents of `supabase/migrations/0001_init.sql`, and run it.
+   - This creates `profiles`, `lessons`, `notes`, `flashcard_reviews`, `activity`, `quiz_attempts`, and `usage_records` with owner-only Row Level Security, the `handle_new_user` sign-up trigger, the private `user-files` storage bucket with per-user folder policies, and the `delete_my_account()` function.
+3. In **Project Settings → API**, copy your **Project URL** and **anon public key** into `.env`:
+   ```bash
+   VITE_SUPABASE_URL=https://your-project-ref.supabase.co
+   VITE_SUPABASE_ANON_KEY=your-anon-key
+   ```
+4. (Optional for Vercel / standalone Node server) Also set `SUPABASE_URL` and `SUPABASE_ANON_KEY` (or `SUPABASE_SERVICE_ROLE_KEY`) on the server environment if `VITE_*` variables are not passed to server functions.
+5. In **Authentication → URL Configuration**, add your app origin (e.g. `http://localhost:3000` and your production URL) to **Redirect URLs** so password reset links work.
+6. Restart `bun run dev` (or redeploy on Vercel after adding the environment variables).
+
 ## Pipeline
 ```
-text PDF / paste ── read in the browser (no credits)
-scanned PDF ─────── Sarvam Document AI
+PDF / DOCX / PPTX / paste ── read in the browser (no credits)
+scanned PDF ──────────────── Sarvam Document AI
       → sarvam-105b (script, quiz, takeaways, posts)
       → Mayura (script translation)
       → Bulbul (MP3; v4-flash, v3 for Gujarati and Tamil)
+      → Saaras v4 (/api/transcribe, optional spoken quiz answers in live mode)
 ```
 All Sarvam calls are in `server/sarvam.ts`. The key stays on the server.
 
 ## Limits
 - One document: the first 16,000 characters. Scans: 10 pages, 4 MB.
-- Lessons are stored in the browser, not in an account. Sign-in is a demo.
-- XP, streaks, weekly charts and the built-in library are sample data.
-- The rate limit is per server instance, not a spending cap.
+- Local mode (without Supabase) keeps lessons and audio in the browser; Supabase mode syncs lessons, notes, flashcards, quiz attempts, audio, and original uploads to your account.
+- Signed-in users have a daily lesson generation quota recorded in `usage_records` (default 20/day); anonymous requests are subject to a stricter per-IP rate limit.
+- Community posts and built-in library items are sample data.

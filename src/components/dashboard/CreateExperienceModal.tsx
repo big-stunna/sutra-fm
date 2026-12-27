@@ -2,16 +2,24 @@ import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { createLesson, getStatus, parseScanned, synthesize, type LessonResponse } from '../../lib/api';
 import { extractText } from '../../lib/extract';
 import { saveAudio } from '../../lib/audioStore';
+import { downloadOriginalDocument, uploadOriginalDocument, uploadUserAudio } from '../../lib/sync';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AlertCircle, Check, FileText, RefreshCw, Trash2, Upload, X } from 'lucide-react';
+import { AlertCircle, Check, FileText, RefreshCw, RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../../data/demoExperiences';
-import { KNOWLEDGE_CATEGORIES, type KnowledgeCategory, type UniverseExperience } from '../../data/learningUniverse';
+import {
+  KNOWLEDGE_CATEGORIES,
+  type KnowledgeCategory,
+  type LessonJobStatus,
+  type UniverseExperience,
+} from '../../data/learningUniverse';
+import { useDemoAuth } from '../../context/DemoAuthContext';
 import { useLearning } from '../../context/LearningContext';
 import { Button } from '../Button';
 
 interface CreateExperienceModalProps {
   open: boolean;
   defaultLanguage: SupportedLanguage;
+  retryExperience?: UniverseExperience | null;
   onClose: () => void;
   onExperienceReady: (experience: UniverseExperience) => void;
 }
@@ -28,18 +36,26 @@ const EXPERIENCE_STYLES = [
   { id: 'Story Narrative', duration: '~2.5 min' },
   { id: 'Two-Host Conversation', duration: '~2.5 min' },
 ];
-const PROCESSING_STAGES = [
-  'Reading your content',
-  'Writing the lesson and quiz',
-  'Generating the audio',
+const PROCESSING_STAGES: { status: LessonJobStatus; label: string }[] = [
+  { status: 'reading', label: 'Reading your content' },
+  { status: 'generating', label: 'Writing the lesson and quiz' },
+  { status: 'synthesizing', label: 'Generating the audio' },
 ];
 
-function toExperience(
+function buildExperienceFromLesson(
+  id: string,
   lesson: LessonResponse,
-  meta: { source: string; language: SupportedLanguage; category: KnowledgeCategory; style: string },
+  meta: {
+    source: string;
+    language: SupportedLanguage;
+    category: KnowledgeCategory;
+    style: string;
+    sourceText?: string;
+    sourceFilePath?: string;
+    audioPaths?: Partial<Record<SupportedLanguage, string>>;
+    jobStatus: LessonJobStatus;
+  },
 ): UniverseExperience {
-  const id = `up-${Date.now()}`;
-  // Spoken pace is roughly 2.4 words a second; the player uses the real length once audio loads.
   const seconds = Math.max(8, Math.round(lesson.script.split(/\s+/).length / 2.4));
   const transcripts = { English: '', Hindi: '', Gujarati: '', Tamil: '', Hinglish: '' };
   transcripts[meta.language] = lesson.script;
@@ -68,6 +84,51 @@ function toExperience(
     transcripts,
     quiz: lesson.quiz.map((q, i) => ({ id: `q-${id}-${i}`, ...q })),
     socialPosts: { linkedin: lesson.linkedin, x: lesson.x },
+    jobStatus: meta.jobStatus,
+    jobStyle: meta.style,
+    sourceText: meta.sourceText,
+    sourceFilePath: meta.sourceFilePath,
+    audioPaths: meta.audioPaths,
+  };
+}
+
+function buildPendingExperience(
+  id: string,
+  meta: {
+    title: string;
+    source: string;
+    language: SupportedLanguage;
+    category: KnowledgeCategory;
+    style: string;
+    sourceText?: string;
+    sourceFilePath?: string;
+    jobStatus: LessonJobStatus;
+    jobError?: string;
+  },
+): UniverseExperience {
+  return {
+    id,
+    title: meta.title,
+    sourceLabel: meta.source,
+    description: `${meta.style} in ${meta.language} from ${meta.source}.`,
+    contentType: meta.source.toLowerCase().endsWith('.pptx') ? 'Presentation' : 'Study Notes',
+    category: meta.category,
+    language: meta.language,
+    durationSeconds: 120,
+    durationLabel: '2:00',
+    lastAccessed: new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' }),
+    initialProgress: 0,
+    coverVariant: 'notebook',
+    coverAccent: '#3478F6',
+    takeaways: [],
+    transcripts: { English: '', Hindi: '', Gujarati: '', Tamil: '', Hinglish: '' },
+    quiz: [],
+    socialPosts: { linkedin: '', x: '' },
+    jobStatus: meta.jobStatus,
+    jobError: meta.jobError,
+    jobStyle: meta.style,
+    sourceText: meta.sourceText,
+    sourceFilePath: meta.sourceFilePath,
   };
 }
 
@@ -77,9 +138,23 @@ function formatSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperienceReady }: CreateExperienceModalProps) {
+function newLessonId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `up-${crypto.randomUUID()}`;
+  }
+  return `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function CreateExperienceModal({
+  open,
+  defaultLanguage,
+  retryExperience = null,
+  onClose,
+  onExperienceReady,
+}: CreateExperienceModalProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const { addExperience, markLanguageExplored } = useLearning();
+  const { user, isSignedIn } = useDemoAuth();
+  const { upsertExperience, markLanguageExplored } = useLearning();
   const abortRef = useRef<AbortController | null>(null);
   const [mode, setMode] = useState<'file' | 'text'>('file');
   const [pasted, setPasted] = useState('');
@@ -92,17 +167,40 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
   const [category, setCategory] = useState<KnowledgeCategory>('General Knowledge');
   const [error, setError] = useState('');
   const [phase, setPhase] = useState<'configure' | 'processing'>('configure');
-  const [stageIndex, setStageIndex] = useState(0);
+  const [jobStatus, setJobStatus] = useState<LessonJobStatus>('reading');
+  const [activeLesson, setActiveLesson] = useState<UniverseExperience | null>(null);
+
+  const remoteUserId = isSignedIn && !user.isDemo && user.id ? user.id : null;
 
   useEffect(() => {
-    if (open) {
+    if (!open) return;
+    getStatus().then((s) => setLive(s.live)).catch(() => setLive(null));
+    if (retryExperience) {
+      setLanguage(retryExperience.language);
+      setCategory(retryExperience.category);
+      setStyle(retryExperience.jobStyle ?? EXPERIENCE_STYLES[0].id);
+      setActiveLesson(retryExperience);
+      if (retryExperience.sourceText || retryExperience.sourceFilePath) {
+        setError('');
+        void runPipeline(retryExperience, false);
+      } else {
+        setPhase('configure');
+        setJobStatus('failed');
+        setError(
+          retryExperience.jobError
+            ? `${retryExperience.jobError} Choose your file or paste text to retry.`
+            : 'Choose your file or paste text to retry this lesson.',
+        );
+      }
+    } else {
       setLanguage(defaultLanguage);
       setPhase('configure');
-      setStageIndex(0);
+      setJobStatus('reading');
+      setActiveLesson(null);
       setError('');
-      getStatus().then((s) => setLive(s.live)).catch(() => setLive(null));
     }
-  }, [open, defaultLanguage]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, retryExperience?.id]);
 
   // Leaving the dashboard stops the work, so no further credits are spent.
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -110,11 +208,11 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && phase === 'configure') onClose();
+      if (e.key === 'Escape' && (phase === 'configure' || jobStatus === 'failed')) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, phase, onClose]);
+  }, [open, phase, jobStatus, onClose]);
 
   const validateFile = (candidate: File) => {
     const lower = candidate.name.toLowerCase();
@@ -139,72 +237,180 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
 
   const cancel = () => {
     abortRef.current?.abort();
+    if (activeLesson && activeLesson.jobStatus !== 'ready') {
+      const failed: UniverseExperience = {
+        ...activeLesson,
+        jobStatus: 'failed',
+        jobError: 'Cancelled before completion.',
+      };
+      upsertExperience(failed);
+      setActiveLesson(failed);
+    }
     setPhase('configure');
   };
 
-  const handleStart = async () => {
-    if (mode === 'file' && !file) return setError('Choose a file first.');
-    if (mode === 'text' && pasted.trim().length < MIN_CHARS) {
-      return setError(`Paste at least ${MIN_CHARS} characters so there is something to teach.`);
-    }
+  const runPipeline = async (existing?: UniverseExperience, useFormMeta = true) => {
+    const lessonId = existing?.id ?? activeLesson?.id ?? newLessonId();
+    const targetLang = useFormMeta ? language : (existing?.language ?? language);
+    const targetStyle = useFormMeta ? style : (existing?.jobStyle ?? style);
+    const targetCategory = useFormMeta ? category : (existing?.category ?? category);
+    const sourceLabel =
+      (useFormMeta && mode === 'file' && file ? file.name : undefined) ??
+      existing?.sourceLabel ??
+      (mode === 'file' && file ? file.name : 'pasted text');
+
     setError('');
     setPhase('processing');
-    setStageIndex(0);
     const controller = new AbortController();
     abortRef.current = controller;
     const { signal } = controller;
 
+    let currentRow: UniverseExperience =
+      existing ??
+      buildPendingExperience(lessonId, {
+        title: mode === 'file' && file ? file.name.replace(/\.[^.]+$/, '') : 'New audio lesson',
+        source: sourceLabel,
+        language: targetLang,
+        category: targetCategory,
+        style: targetStyle,
+        sourceText: mode === 'text' ? pasted.trim() : undefined,
+        jobStatus: 'reading',
+      });
+
+    const saveStatus = (patch: Partial<UniverseExperience>) => {
+      currentRow = { ...currentRow, ...patch };
+      setActiveLesson(currentRow);
+      if (patch.jobStatus) setJobStatus(patch.jobStatus);
+      upsertExperience(currentRow);
+    };
+
     try {
-      let text = pasted.trim();
-      if (mode === 'file' && file) {
-        const extracted = await extractText(file);
-        text = extracted.text;
-        if (extracted.scanned) {
-          if (file.size > MAX_SCAN_BYTES || extracted.pages > MAX_SCAN_PAGES) {
-            throw new Error(`This looks like a scan. Scans are limited to ${MAX_SCAN_PAGES} pages and 4 MB.`);
+      let text = currentRow.sourceText?.trim() ?? '';
+      let sourceFilePath = currentRow.sourceFilePath;
+
+      if (!text) {
+        saveStatus({ jobStatus: 'reading', jobError: undefined });
+        if (mode === 'file' && file) {
+          if (remoteUserId && !sourceFilePath) {
+            sourceFilePath = await uploadOriginalDocument(remoteUserId, lessonId, file);
           }
-          text = await parseScanned(file, language, signal);
+          const extracted = await extractText(file);
+          text = extracted.text;
+          if (extracted.scanned) {
+            if (file.size > MAX_SCAN_BYTES || extracted.pages > MAX_SCAN_PAGES) {
+              throw new Error(`This looks like a scan. Scans are limited to ${MAX_SCAN_PAGES} pages and 4 MB.`);
+            }
+            text = await parseScanned(file, targetLang, signal);
+          }
+        } else if (sourceFilePath) {
+          const blob = await downloadOriginalDocument(sourceFilePath);
+          if (!blob) throw new Error('Could not access the uploaded file for retry. Please upload it again.');
+          const recoveredFile = new File([blob], sourceLabel, { type: blob.type || 'application/octet-stream' });
+          const extracted = await extractText(recoveredFile);
+          text = extracted.text;
+          if (extracted.scanned) {
+            if (recoveredFile.size > MAX_SCAN_BYTES || extracted.pages > MAX_SCAN_PAGES) {
+              throw new Error(`This looks like a scan. Scans are limited to ${MAX_SCAN_PAGES} pages and 4 MB.`);
+            }
+            text = await parseScanned(recoveredFile, targetLang, signal);
+          }
+        } else {
+          text = pasted.trim();
         }
         if (text.length < MIN_CHARS) throw new Error('There is not enough readable text in this file.');
+        saveStatus({ sourceText: text.slice(0, 32_000), sourceFilePath });
       }
+
       signal.throwIfAborted();
-      setStageIndex(1);
-      const lesson = await createLesson(text, language, style, signal);
-      const experience = toExperience(lesson, {
-        source: mode === 'file' && file ? file.name : 'pasted text',
-        language,
-        category,
-        style,
-      });
-      setStageIndex(2);
+
+      if (!currentRow.transcripts[targetLang]) {
+        saveStatus({ jobStatus: 'generating', jobError: undefined });
+        const lesson = await createLesson(text, targetLang, targetStyle, signal);
+        currentRow = buildExperienceFromLesson(lessonId, lesson, {
+          source: sourceLabel,
+          language: targetLang,
+          category: targetCategory,
+          style: targetStyle,
+          sourceText: text.slice(0, 32_000),
+          sourceFilePath,
+          audioPaths: currentRow.audioPaths,
+          jobStatus: 'synthesizing',
+        });
+        setActiveLesson(currentRow);
+        setJobStatus('synthesizing');
+        upsertExperience(currentRow);
+      } else {
+        saveStatus({ jobStatus: 'synthesizing', jobError: undefined });
+      }
+
+      signal.throwIfAborted();
+
       try {
-        await saveAudio(`${experience.id}:${language}`, await synthesize(lesson.script, language, signal));
+        const audioBlob = await synthesize(currentRow.transcripts[targetLang], targetLang, signal);
+        await saveAudio(`${lessonId}:${targetLang}`, audioBlob);
+        if (remoteUserId) {
+          const audioPath = await uploadUserAudio(remoteUserId, lessonId, targetLang, audioBlob);
+          if (audioPath) {
+            currentRow = {
+              ...currentRow,
+              audioPaths: { ...(currentRow.audioPaths ?? {}), [targetLang]: audioPath },
+            };
+          }
+        }
       } catch (e) {
         if (signal.aborted) throw e;
-        // The lesson is already paid for: keep it and let the player retry the audio.
+        // The lesson text is already generated: keep it ready and let the player retry the audio.
       }
+
       signal.throwIfAborted();
-      addExperience(experience);
-      markLanguageExplored(language);
+      saveStatus({ jobStatus: 'ready', jobError: undefined });
+      markLanguageExplored(targetLang);
       setFile(null);
       setPasted('');
       setPhase('configure');
       onClose();
-      onExperienceReady(experience);
+      onExperienceReady(currentRow);
     } catch (e) {
       if (signal.aborted) return;
-      setPhase('configure');
-      setError(e instanceof Error ? e.message : 'Something went wrong. Try again.');
+      const msg = e instanceof Error ? e.message : 'Something went wrong. Try again.';
+      saveStatus({ jobStatus: 'failed', jobError: msg });
+      setError(msg);
     }
   };
 
+  const handleStart = () => {
+    if (mode === 'file' && !file) return setError('Choose a file first.');
+    if (mode === 'text' && pasted.trim().length < MIN_CHARS) {
+      return setError(`Paste at least ${MIN_CHARS} characters so there is something to teach.`);
+    }
+    void runPipeline(activeLesson ?? undefined, true);
+  };
+
   const activeStyleMeta = EXPERIENCE_STYLES.find((s) => s.id === style) ?? EXPERIENCE_STYLES[0];
+  const stageIndex =
+    jobStatus === 'reading' || jobStatus === 'queued'
+      ? 0
+      : jobStatus === 'generating'
+        ? 1
+        : jobStatus === 'synthesizing' || jobStatus === 'ready'
+          ? 2
+          : activeLesson?.transcripts[language]
+            ? 2
+            : activeLesson?.sourceText
+              ? 1
+              : 0;
 
   return (
     <AnimatePresence>
       {open && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6" role="dialog" aria-modal="true" aria-label="Create learning experience">
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => phase === 'configure' && onClose()} className="absolute inset-0 bg-black/45 backdrop-blur-[2px]" />
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => (phase === 'configure' || jobStatus === 'failed') && onClose()}
+            className="absolute inset-0 bg-black/45 backdrop-blur-[2px]"
+          />
 
           <motion.div
             initial={{ opacity: 0, y: 18, scale: 0.98 }}
@@ -218,7 +424,7 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
                 <p className="text-xs font-medium text-[var(--accent-primary)]">Create Experience</p>
                 <h2 className="font-editorial text-2xl font-semibold text-[var(--text-heading)]">Turn your notes into a lesson</h2>
               </div>
-              {phase === 'configure' && (
+              {(phase === 'configure' || jobStatus === 'failed') && (
                 <button type="button" onClick={onClose} aria-label="Close modal" className="w-9 h-9 rounded-xl text-[var(--text-muted)] hover:bg-[var(--bg-surface-secondary)] flex items-center justify-center cursor-pointer">
                   <X className="w-5 h-5" />
                 </button>
@@ -322,37 +528,87 @@ export function CreateExperienceModal({ open, defaultLanguage, onClose, onExperi
               </div>
             ) : (
               <div className="p-8 sm:p-10">
-                <p className="text-xs font-medium text-[var(--accent-primary)] mb-1">{live === false ? 'Demo mode' : 'Sarvam AI'}</p>
-                <h3 className="font-editorial text-2xl font-semibold text-[var(--text-heading)] mb-6">Making your lesson</h3>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <p className="text-xs font-medium text-[var(--accent-primary)]">{live === false ? 'Demo mode' : 'Sarvam AI'}</p>
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">Status: {jobStatus}</span>
+                </div>
+                <h3 className="font-editorial text-2xl font-semibold text-[var(--text-heading)] mb-6">
+                  {jobStatus === 'failed' ? 'Lesson generation paused' : 'Making your lesson'}
+                </h3>
                 <div className="space-y-3.5">
-                  {PROCESSING_STAGES.map((label, idx) => {
-                    const done = idx < stageIndex;
-                    const active = idx === stageIndex;
+                  {PROCESSING_STAGES.map((stage, idx) => {
+                    const done = jobStatus === 'ready' || idx < stageIndex;
+                    const active = jobStatus !== 'failed' && idx === stageIndex;
+                    const failedHere = jobStatus === 'failed' && idx === stageIndex;
                     return (
                       <motion.div
-                        key={label}
+                        key={stage.label}
                         initial={{ opacity: 0.45, x: -4 }}
                         animate={{ opacity: idx <= stageIndex ? 1 : 0.45, x: 0 }}
                         className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
-                          done ? 'bg-[var(--bg-canvas)] border-[var(--accent-success)]/45' : active ? 'bg-[var(--bg-surface-secondary)] border-[var(--accent-primary)]' : 'bg-[var(--bg-surface)] border-[var(--border-hairline)]'
+                          failedHere
+                            ? 'bg-[var(--bg-canvas)] border-red-500/45'
+                            : done
+                              ? 'bg-[var(--bg-canvas)] border-[var(--accent-success)]/45'
+                              : active
+                                ? 'bg-[var(--bg-surface-secondary)] border-[var(--accent-primary)]'
+                                : 'bg-[var(--bg-surface)] border-[var(--border-hairline)]'
                         }`}
                       >
                         <div className="flex items-center gap-3">
-                          <span className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-mono shrink-0 ${done ? 'bg-[var(--accent-success)] text-white dark:text-[#0B1220]' : active ? 'bg-[var(--accent-primary)] text-white dark:text-[#0B1220]' : 'bg-[var(--bg-surface-secondary)] text-[var(--text-muted)]'}`}>
+                          <span
+                            className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-mono shrink-0 ${
+                              failedHere
+                                ? 'bg-red-600 text-white'
+                                : done
+                                  ? 'bg-[var(--accent-success)] text-white dark:text-[#0B1220]'
+                                  : active
+                                    ? 'bg-[var(--accent-primary)] text-white dark:text-[#0B1220]'
+                                    : 'bg-[var(--bg-surface-secondary)] text-[var(--text-muted)]'
+                            }`}
+                          >
                             {done ? <Check className="w-4 h-4" /> : `0${idx + 1}`}
                           </span>
-                          <span className="text-sm font-medium text-[var(--text-heading)]">{label}</span>
+                          <span className="text-sm font-medium text-[var(--text-heading)]">{stage.label}</span>
                         </div>
+                        {failedHere && <span className="text-xs text-red-500 font-medium">Failed</span>}
                         {active && <span className="text-xs text-[var(--accent-primary)] font-medium">In progress</span>}
                         {done && <span className="text-xs text-[var(--accent-success)] font-medium">Done</span>}
                       </motion.div>
                     );
                   })}
                 </div>
-                <div className="mt-6 flex items-center justify-between gap-3">
-                  <p className="text-xs text-[var(--text-muted)]">This can take a minute or two.</p>
-                  <button type="button" onClick={cancel} className="text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text-heading)] cursor-pointer">Cancel</button>
-                </div>
+
+                {jobStatus === 'failed' ? (
+                  <div className="mt-6 space-y-4">
+                    {error && (
+                      <p className="text-xs text-red-500 flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{error}</span>
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={onClose}
+                        className="text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text-heading)] cursor-pointer"
+                      >
+                        Close (saved in library)
+                      </button>
+                      <Button onClick={() => void runPipeline(activeLesson ?? undefined, false)}>
+                        <RotateCcw className="w-4 h-4" />
+                        Retry without duplicating
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-6 flex items-center justify-between gap-3">
+                    <p className="text-xs text-[var(--text-muted)]">This can take a minute or two.</p>
+                    <button type="button" onClick={cancel} className="text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text-heading)] cursor-pointer">
+                      Cancel
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </motion.div>

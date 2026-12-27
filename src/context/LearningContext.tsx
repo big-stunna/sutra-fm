@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { SupportedLanguage } from '../data/demoExperiences';
 import {
   ACHIEVEMENTS,
@@ -24,6 +24,19 @@ import {
   type ProgressRecord,
   type WeeklyDayPoint,
 } from '../lib/progress';
+import {
+  deleteRemoteLesson,
+  deleteRemoteNote,
+  importLocalLessonsToRemote,
+  insertRemoteActivity,
+  insertRemoteQuizAttempt,
+  loadRemoteLearningData,
+  upsertRemoteFlashcard,
+  upsertRemoteLesson,
+  upsertRemoteNote,
+  upsertRemoteProfileStats,
+} from '../lib/sync';
+import { useDemoAuth } from './DemoAuthContext';
 
 export type ExperienceRecord = ProgressRecord;
 
@@ -105,7 +118,7 @@ function buildInitialState(): PersistedLearningState {
   };
 }
 
-function loadState(): PersistedLearningState {
+function loadLocalState(): PersistedLearningState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return buildInitialState();
@@ -145,15 +158,22 @@ interface LearningContextValue {
   levelInfo: { current: LevelDefinition; next: LevelDefinition | null; progressPercent: number };
   weeklyTotalMinutes: number;
   completedCount: number;
+  remoteSyncLoading: boolean;
+  localImportCount: number;
+  importingLocal: boolean;
+  importLocalLessons: () => Promise<number>;
+  dismissLocalImport: () => void;
   markLanguageExplored: (lang: SupportedLanguage) => void;
   recordListeningSeconds: (seconds: number) => void;
   updateExperienceProgress: (experienceId: string, progress: number) => void;
   completeExperience: (experienceId: string) => void;
-  completeQuiz: (experienceId: string, score: number) => void;
+  completeQuiz: (experienceId: string, score: number, answers?: Record<string, number>) => void;
   toggleSaveTakeaway: (takeawayId: string, label: string) => void;
   toggleBookmarkExperience: (experienceId: string) => void;
   markIdeaRevisited: (label: string) => void;
   addExperience: (experience: UniverseExperience) => void;
+  upsertExperience: (experience: UniverseExperience) => void;
+  setLessonAudioPath: (experienceId: string, language: SupportedLanguage, path: string) => void;
   deleteUploadedExperience: (experienceId: string) => void;
   setTranscript: (experienceId: string, language: SupportedLanguage, text: string) => void;
   addNote: (experienceId: string, text: string, timestampSeconds?: number) => void;
@@ -167,17 +187,212 @@ interface LearningContextValue {
 
 const LearningContext = createContext<LearningContextValue | null>(null);
 
-export function LearningProvider({ children }: { children: ReactNode }) {
-  const [persisted, setPersisted] = useState<PersistedLearningState>(loadState);
-  const [celebration, setCelebration] = useState<CelebrationEvent | null>(null);
+function extractLessonIdFromCardId(cardId: string): string | undefined {
+  const tkIdx = cardId.indexOf('-tk-');
+  if (cardId.startsWith('fc-') && tkIdx > 3) return cardId.slice(3, tkIdx);
+  const qIdx = cardId.indexOf('-q-');
+  if (cardId.startsWith('fc-') && qIdx > 3) return cardId.slice(3, qIdx);
+  return undefined;
+}
 
+export function LearningProvider({ children }: { children: ReactNode }) {
+  const { user, isSignedIn } = useDemoAuth();
+  const remoteUserId = isSignedIn && !user.isDemo && user.id ? user.id : null;
+
+  const [persisted, setPersisted] = useState<PersistedLearningState>(loadLocalState);
+  const [celebration, setCelebration] = useState<CelebrationEvent | null>(null);
+  const [remoteSyncLoading, setRemoteSyncLoading] = useState<boolean>(false);
+  const [pendingLocalLessons, setPendingLocalLessons] = useState<UniverseExperience[]>([]);
+  const [importingLocal, setImportingLocal] = useState<boolean>(false);
+
+  const persistedRef = useRef(persisted);
+  persistedRef.current = persisted;
+
+  // Persist to localStorage only in local/guest mode so remote account data stays isolated per user.
   useEffect(() => {
+    if (remoteUserId) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
     } catch {
       // ignore storage limits
     }
-  }, [persisted]);
+  }, [persisted, remoteUserId]);
+
+  // Load remote Supabase workspace when signed in; restore local state on sign-out.
+  useEffect(() => {
+    if (!remoteUserId) {
+      setPersisted(loadLocalState());
+      setPendingLocalLessons([]);
+      setRemoteSyncLoading(false);
+      return;
+    }
+
+    let active = true;
+    setRemoteSyncLoading(true);
+    const localSnapshot = loadLocalState();
+
+    loadRemoteLearningData(remoteUserId)
+      .then((bundle) => {
+        if (!active || !bundle) return;
+        const nextState: PersistedLearningState = {
+          xp: bundle.profile.xp,
+          dailyGoalMinutes: bundle.profile.dailyGoalMinutes,
+          dailyStats: bundle.profile.dailyStats,
+          records: { ...bundle.profile.sampleRecords, ...bundle.lessonRecords },
+          savedTakeawayIds: bundle.profile.savedTakeawayIds,
+          rewardedTakeawayIds: bundle.profile.rewardedTakeawayIds,
+          bookmarkedExperienceIds: bundle.profile.bookmarkedExperienceIds,
+          languagesExplored: bundle.profile.languagesExplored,
+          unlockedAchievementIds: bundle.profile.unlockedAchievementIds,
+          uploadedItems: bundle.lessons,
+          notesByExperience: bundle.notesByExperience,
+          flashcards: bundle.flashcards,
+          activityLog: bundle.activityLog,
+        };
+        setPersisted(nextState);
+
+        const dismissed = localStorage.getItem(`sutra_fm_import_dismissed_${remoteUserId}`) === '1';
+        if (!dismissed) {
+          const remoteIds = new Set(bundle.lessons.map((l) => l.id));
+          const importable = localSnapshot.uploadedItems.filter((l) => !remoteIds.has(l.id));
+          setPendingLocalLessons(importable);
+        } else {
+          setPendingLocalLessons([]);
+        }
+      })
+      .catch((err) => {
+        console.warn('Could not load remote Supabase workspace:', err);
+      })
+      .finally(() => {
+        if (active) setRemoteSyncLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [remoteUserId]);
+
+  // Debounced remote sync for profile stats & sample records (covers listening seconds & playback progress).
+  const syncTimerRef = useRef<number | null>(null);
+  const scheduleProfileSync = useCallback(
+    (snapshot: PersistedLearningState, changedLessonId?: string) => {
+      if (!remoteUserId) return;
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = window.setTimeout(() => {
+        const sampleRecords: Record<string, ProgressRecord> = {};
+        for (const [id, rec] of Object.entries(snapshot.records)) {
+          if (!id.startsWith('up-')) sampleRecords[id] = rec;
+        }
+        void upsertRemoteProfileStats(remoteUserId, {
+          xp: snapshot.xp,
+          dailyGoalMinutes: snapshot.dailyGoalMinutes,
+          dailyStats: snapshot.dailyStats,
+          sampleRecords,
+          languagesExplored: snapshot.languagesExplored,
+          unlockedAchievementIds: snapshot.unlockedAchievementIds,
+          savedTakeawayIds: snapshot.savedTakeawayIds,
+          rewardedTakeawayIds: snapshot.rewardedTakeawayIds,
+          bookmarkedExperienceIds: snapshot.bookmarkedExperienceIds,
+        });
+        if (changedLessonId && changedLessonId.startsWith('up-')) {
+          const lesson = snapshot.uploadedItems.find((l) => l.id === changedLessonId);
+          if (lesson) void upsertRemoteLesson(remoteUserId, lesson, snapshot.records[changedLessonId]);
+        }
+      }, 900);
+    },
+    [remoteUserId],
+  );
+
+  useEffect(() => () => {
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+  }, []);
+
+  const syncProfileNow = useCallback(
+    (draft: PersistedLearningState) => {
+      if (!remoteUserId) return;
+      const sampleRecords: Record<string, ProgressRecord> = {};
+      for (const [id, rec] of Object.entries(draft.records)) {
+        if (!id.startsWith('up-')) sampleRecords[id] = rec;
+      }
+      void upsertRemoteProfileStats(remoteUserId, {
+        xp: draft.xp,
+        dailyGoalMinutes: draft.dailyGoalMinutes,
+        dailyStats: draft.dailyStats,
+        sampleRecords,
+        languagesExplored: draft.languagesExplored,
+        unlockedAchievementIds: draft.unlockedAchievementIds,
+        savedTakeawayIds: draft.savedTakeawayIds,
+        rewardedTakeawayIds: draft.rewardedTakeawayIds,
+        bookmarkedExperienceIds: draft.bookmarkedExperienceIds,
+      });
+    },
+    [remoteUserId],
+  );
+
+  const importLocalLessons = useCallback(async (): Promise<number> => {
+    if (!remoteUserId || pendingLocalLessons.length === 0) return 0;
+    setImportingLocal(true);
+    try {
+      const localSnapshot = loadLocalState();
+      const imported = await importLocalLessonsToRemote({
+        userId: remoteUserId,
+        lessons: pendingLocalLessons,
+        records: localSnapshot.records,
+        notesByExperience: localSnapshot.notesByExperience,
+        flashcards: localSnapshot.flashcards,
+      });
+
+      const importedIds = new Set(imported.map((i) => i.id));
+      setPersisted((prev) => {
+        const mergedLessons = [...imported, ...prev.uploadedItems.filter((i) => !importedIds.has(i.id))];
+        const mergedRecords = { ...prev.records };
+        const mergedNotes = { ...prev.notesByExperience };
+        const mergedFlashcards = { ...prev.flashcards };
+        for (const id of importedIds) {
+          if (localSnapshot.records[id] && !mergedRecords[id]) mergedRecords[id] = localSnapshot.records[id];
+          if (localSnapshot.notesByExperience[id]) mergedNotes[id] = localSnapshot.notesByExperience[id];
+        }
+        for (const [cid, prog] of Object.entries(localSnapshot.flashcards)) {
+          const lid = extractLessonIdFromCardId(cid);
+          if (lid && importedIds.has(lid) && !mergedFlashcards[cid]) {
+            mergedFlashcards[cid] = prog;
+          }
+        }
+        const next: PersistedLearningState = {
+          ...prev,
+          uploadedItems: mergedLessons,
+          records: mergedRecords,
+          notesByExperience: mergedNotes,
+          flashcards: mergedFlashcards,
+        };
+        return next;
+      });
+
+      // Remove imported items from localStorage so they are not re-offered.
+      const remainingLocal = localSnapshot.uploadedItems.filter((i) => !importedIds.has(i.id));
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...localSnapshot, uploadedItems: remainingLocal }));
+        localStorage.setItem(`sutra_fm_import_dismissed_${remoteUserId}`, '1');
+      } catch {
+        // ignore
+      }
+      setPendingLocalLessons([]);
+      return imported.length;
+    } finally {
+      setImportingLocal(false);
+    }
+  }, [pendingLocalLessons, remoteUserId]);
+
+  const dismissLocalImport = useCallback(() => {
+    if (remoteUserId) {
+      try {
+        localStorage.setItem(`sutra_fm_import_dismissed_${remoteUserId}`, '1');
+      } catch {
+        // ignore
+      }
+    }
+    setPendingLocalLessons([]);
+  }, [remoteUserId]);
 
   const queueCelebration = useCallback((event: CelebrationEvent) => {
     setCelebration(event);
@@ -225,45 +440,42 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     (
       draft: PersistedLearningState,
       questId: 'quest-listen' | 'quest-quiz' | 'quest-revisit',
-    ): { bonusEarned: number; questXp: number; completedAll: boolean } => {
+    ): { bonusEarned: number; questXp: number; completedAll: boolean; newActivities: ActivityEntry[] } => {
       const todayKey = toLocalDateKey();
       const dayStat = draft.dailyStats[todayKey] ?? emptyDayStat();
       if (dayStat.questIds.includes(questId)) {
-        return { bonusEarned: 0, questXp: 0, completedAll: false };
+        return { bonusEarned: 0, questXp: 0, completedAll: false, newActivities: [] };
       }
       const def = DAILY_QUESTS.find((q) => q.id === questId);
       const questXp = def?.xpReward ?? 15;
       const nextQuestIds = [...dayStat.questIds, questId];
       let nextBonusClaimed = dayStat.questBonusClaimed;
       let bonusEarned = 0;
+      const newActivities: ActivityEntry[] = [];
 
       draft.xp += questXp;
-      draft.activityLog = [
-        {
-          id: `act-${Date.now()}-${questId}`,
-          label: `Completed quest: ${def?.title ?? questId}`,
-          xp: questXp,
-          timestamp: 'Just now',
-        },
-        ...draft.activityLog,
-      ].slice(0, 14);
+      const questAct: ActivityEntry = {
+        id: `act-${Date.now()}-${questId}`,
+        label: `Completed quest: ${def?.title ?? questId}`,
+        xp: questXp,
+        timestamp: 'Just now',
+      };
+      newActivities.push(questAct);
 
       const completedAll = DAILY_QUESTS.every((q) => nextQuestIds.includes(q.id));
       if (completedAll && !nextBonusClaimed) {
         nextBonusClaimed = true;
         bonusEarned = DAILY_QUEST_BONUS_XP;
         draft.xp += bonusEarned;
-        draft.activityLog = [
-          {
-            id: `act-${Date.now()}-bonus`,
-            label: 'All daily quests completed bonus',
-            xp: bonusEarned,
-            timestamp: 'Just now',
-          },
-          ...draft.activityLog,
-        ].slice(0, 14);
+        newActivities.unshift({
+          id: `act-${Date.now()}-bonus`,
+          label: 'All daily quests completed bonus',
+          xp: bonusEarned,
+          timestamp: 'Just now',
+        });
       }
 
+      draft.activityLog = [...newActivities, ...draft.activityLog].slice(0, 14);
       draft.dailyStats = {
         ...draft.dailyStats,
         [todayKey]: {
@@ -273,7 +485,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         },
       };
 
-      return { bonusEarned, questXp, completedAll };
+      return { bonusEarned, questXp, completedAll, newActivities };
     },
     [],
   );
@@ -299,48 +511,59 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             });
           }
         }
+        syncProfileNow(next);
         return next;
       });
     },
-    [evaluateAchievements, queueCelebration],
+    [evaluateAchievements, queueCelebration, syncProfileNow],
   );
 
-  const recordListeningSeconds = useCallback((seconds: number) => {
-    if (seconds <= 0) return;
-    const todayKey = toLocalDateKey();
-    setPersisted((prev) => {
-      const day = prev.dailyStats[todayKey] ?? emptyDayStat();
-      return {
-        ...prev,
-        dailyStats: {
-          ...prev.dailyStats,
-          [todayKey]: { ...day, seconds: day.seconds + Math.round(seconds) },
-        },
-      };
-    });
-  }, []);
+  const recordListeningSeconds = useCallback(
+    (seconds: number) => {
+      if (seconds <= 0) return;
+      const todayKey = toLocalDateKey();
+      setPersisted((prev) => {
+        const day = prev.dailyStats[todayKey] ?? emptyDayStat();
+        const next: PersistedLearningState = {
+          ...prev,
+          dailyStats: {
+            ...prev.dailyStats,
+            [todayKey]: { ...day, seconds: day.seconds + Math.round(seconds) },
+          },
+        };
+        scheduleProfileSync(next);
+        return next;
+      });
+    },
+    [scheduleProfileSync],
+  );
 
-  const updateExperienceProgress = useCallback((experienceId: string, progress: number) => {
-    setPersisted((prev) => {
-      const existing = prev.records[experienceId] ?? {
-        progress: 0,
-        completed: false,
-        listenedXpAwarded: false,
-        quizCompleted: false,
-        quizScore: 0,
-        quizXpAwarded: false,
-      };
-      const clamped = Math.max(existing.progress, Math.min(100, Math.round(progress)));
-      if (clamped === existing.progress) return prev;
-      return {
-        ...prev,
-        records: {
-          ...prev.records,
-          [experienceId]: { ...existing, progress: clamped },
-        },
-      };
-    });
-  }, []);
+  const updateExperienceProgress = useCallback(
+    (experienceId: string, progress: number) => {
+      setPersisted((prev) => {
+        const existing = prev.records[experienceId] ?? {
+          progress: 0,
+          completed: false,
+          listenedXpAwarded: false,
+          quizCompleted: false,
+          quizScore: 0,
+          quizXpAwarded: false,
+        };
+        const clamped = Math.max(existing.progress, Math.min(100, Math.round(progress)));
+        if (clamped === existing.progress) return prev;
+        const next: PersistedLearningState = {
+          ...prev,
+          records: {
+            ...prev.records,
+            [experienceId]: { ...existing, progress: clamped },
+          },
+        };
+        scheduleProfileSync(next, experienceId);
+        return next;
+      });
+    },
+    [scheduleProfileSync],
+  );
 
   const completeExperience = useCallback(
     (experienceId: string) => {
@@ -357,17 +580,18 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         };
         const day = prev.dailyStats[todayKey] ?? emptyDayStat();
         const creditSeconds = existing.listenedXpAwarded ? 0 : Math.max(60, exp?.durationSeconds ?? 120);
+        const nextRecord: ExperienceRecord = {
+          ...existing,
+          progress: 100,
+          completed: true,
+          listenedXpAwarded: true,
+        };
 
         const draft: PersistedLearningState = {
           ...prev,
           records: {
             ...prev.records,
-            [experienceId]: {
-              ...existing,
-              progress: 100,
-              completed: true,
-              listenedXpAwarded: true,
-            },
+            [experienceId]: nextRecord,
           },
           dailyStats: {
             ...prev.dailyStats,
@@ -380,22 +604,23 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         };
 
         let gainedXp = 0;
+        const addedActs: ActivityEntry[] = [];
         if (!existing.listenedXpAwarded) {
           gainedXp += 20;
           draft.xp += 20;
-          draft.activityLog = [
-            {
-              id: `act-${Date.now()}-listen`,
-              label: `Completed “${exp?.title ?? 'Learning session'}”`,
-              xp: 20,
-              timestamp: 'Just now',
-            },
-            ...draft.activityLog,
-          ].slice(0, 14);
+          const act: ActivityEntry = {
+            id: `act-${Date.now()}-listen`,
+            label: `Completed “${exp?.title ?? 'Learning session'}”`,
+            xp: 20,
+            timestamp: 'Just now',
+          };
+          addedActs.push(act);
+          draft.activityLog = [act, ...draft.activityLog].slice(0, 14);
         }
 
         const quest = awardQuestIfNew(draft, 'quest-listen');
         gainedXp += quest.questXp + quest.bonusEarned;
+        addedActs.push(...quest.newActivities);
 
         const ach = evaluateAchievements(draft, [...draft.uploadedItems, ...UNIVERSE_EXPERIENCES]);
         draft.unlockedAchievementIds = ach.ids;
@@ -419,14 +644,23 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           });
         }
 
+        if (remoteUserId) {
+          syncProfileNow(draft);
+          if (experienceId.startsWith('up-')) {
+            const lesson = draft.uploadedItems.find((l) => l.id === experienceId);
+            if (lesson) void upsertRemoteLesson(remoteUserId, lesson, nextRecord);
+          }
+          for (const a of addedActs) void insertRemoteActivity(remoteUserId, a);
+        }
+
         return draft;
       });
     },
-    [allExperiences, awardQuestIfNew, evaluateAchievements, queueCelebration],
+    [allExperiences, awardQuestIfNew, evaluateAchievements, queueCelebration, remoteUserId, syncProfileNow],
   );
 
   const completeQuiz = useCallback(
-    (experienceId: string, score: number) => {
+    (experienceId: string, score: number, answers: Record<string, number> = {}) => {
       const exp = allExperiences.find((item) => item.id === experienceId);
       const todayKey = toLocalDateKey();
       setPersisted((prev) => {
@@ -440,17 +674,18 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         };
         const day = prev.dailyStats[todayKey] ?? emptyDayStat();
         const bestScore = Math.max(existing.quizScore, score);
+        const nextRecord: ExperienceRecord = {
+          ...existing,
+          quizCompleted: true,
+          quizScore: bestScore,
+          quizXpAwarded: true,
+        };
 
         const draft: PersistedLearningState = {
           ...prev,
           records: {
             ...prev.records,
-            [experienceId]: {
-              ...existing,
-              quizCompleted: true,
-              quizScore: bestScore,
-              quizXpAwarded: true,
-            },
+            [experienceId]: nextRecord,
           },
           dailyStats: {
             ...prev.dailyStats,
@@ -462,22 +697,23 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         };
 
         let gainedXp = 0;
+        const addedActs: ActivityEntry[] = [];
         if (!existing.quizXpAwarded) {
           gainedXp += 15;
           draft.xp += 15;
-          draft.activityLog = [
-            {
-              id: `act-${Date.now()}-quiz`,
-              label: `Quiz ${score}/3 on “${exp?.title ?? 'Session'}”`,
-              xp: 15,
-              timestamp: 'Just now',
-            },
-            ...draft.activityLog,
-          ].slice(0, 14);
+          const act: ActivityEntry = {
+            id: `act-${Date.now()}-quiz`,
+            label: `Quiz ${score}/3 on “${exp?.title ?? 'Session'}”`,
+            xp: 15,
+            timestamp: 'Just now',
+          };
+          addedActs.push(act);
+          draft.activityLog = [act, ...draft.activityLog].slice(0, 14);
         }
 
         const quest = awardQuestIfNew(draft, 'quest-quiz');
         gainedXp += quest.questXp + quest.bonusEarned;
+        addedActs.push(...quest.newActivities);
 
         const ach = evaluateAchievements(draft, [...draft.uploadedItems, ...UNIVERSE_EXPERIENCES]);
         draft.unlockedAchievementIds = ach.ids;
@@ -503,10 +739,20 @@ export function LearningProvider({ children }: { children: ReactNode }) {
           });
         }
 
+        if (remoteUserId) {
+          syncProfileNow(draft);
+          void insertRemoteQuizAttempt(remoteUserId, experienceId, score, exp?.quiz.length ?? 3, answers);
+          if (experienceId.startsWith('up-')) {
+            const lesson = draft.uploadedItems.find((l) => l.id === experienceId);
+            if (lesson) void upsertRemoteLesson(remoteUserId, lesson, nextRecord);
+          }
+          for (const a of addedActs) void insertRemoteActivity(remoteUserId, a);
+        }
+
         return draft;
       });
     },
-    [allExperiences, awardQuestIfNew, evaluateAchievements, queueCelebration],
+    [allExperiences, awardQuestIfNew, evaluateAchievements, queueCelebration, remoteUserId, syncProfileNow],
   );
 
   const toggleSaveTakeaway = useCallback(
@@ -514,10 +760,12 @@ export function LearningProvider({ children }: { children: ReactNode }) {
       setPersisted((prev) => {
         const exists = prev.savedTakeawayIds.includes(takeawayId);
         if (exists) {
-          return {
+          const next = {
             ...prev,
             savedTakeawayIds: prev.savedTakeawayIds.filter((id) => id !== takeawayId),
           };
+          syncProfileNow(next);
+          return next;
         }
         const alreadyRewarded = prev.rewardedTakeawayIds.includes(takeawayId);
         const nextSaved = [takeawayId, ...prev.savedTakeawayIds];
@@ -528,20 +776,21 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             ? prev.rewardedTakeawayIds
             : [...prev.rewardedTakeawayIds, takeawayId],
         };
+        const addedActs: ActivityEntry[] = [];
         if (!alreadyRewarded) {
           draft.xp += 5;
-          draft.activityLog = [
-            {
-              id: `act-${Date.now()}-${takeawayId}`,
-              label: `Saved idea: ${label.slice(0, 42)}${label.length > 42 ? '…' : ''}`,
-              xp: 5,
-              timestamp: 'Just now',
-            },
-            ...draft.activityLog,
-          ].slice(0, 14);
+          const act: ActivityEntry = {
+            id: `act-${Date.now()}-${takeawayId}`,
+            label: `Saved idea: ${label.slice(0, 42)}${label.length > 42 ? '…' : ''}`,
+            xp: 5,
+            timestamp: 'Just now',
+          };
+          addedActs.push(act);
+          draft.activityLog = [act, ...draft.activityLog].slice(0, 14);
         }
         if (nextSaved.length >= 3) {
-          awardQuestIfNew(draft, 'quest-revisit');
+          const q = awardQuestIfNew(draft, 'quest-revisit');
+          addedActs.push(...q.newActivities);
         }
         if (!alreadyRewarded) {
           queueCelebration({
@@ -552,23 +801,32 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             kind: 'xp',
           });
         }
+        if (remoteUserId) {
+          syncProfileNow(draft);
+          for (const a of addedActs) void insertRemoteActivity(remoteUserId, a);
+        }
         return draft;
       });
     },
-    [awardQuestIfNew, queueCelebration],
+    [awardQuestIfNew, queueCelebration, remoteUserId, syncProfileNow],
   );
 
-  const toggleBookmarkExperience = useCallback((experienceId: string) => {
-    setPersisted((prev) => {
-      const exists = prev.bookmarkedExperienceIds.includes(experienceId);
-      return {
-        ...prev,
-        bookmarkedExperienceIds: exists
-          ? prev.bookmarkedExperienceIds.filter((id) => id !== experienceId)
-          : [experienceId, ...prev.bookmarkedExperienceIds],
-      };
-    });
-  }, []);
+  const toggleBookmarkExperience = useCallback(
+    (experienceId: string) => {
+      setPersisted((prev) => {
+        const exists = prev.bookmarkedExperienceIds.includes(experienceId);
+        const next = {
+          ...prev,
+          bookmarkedExperienceIds: exists
+            ? prev.bookmarkedExperienceIds.filter((id) => id !== experienceId)
+            : [experienceId, ...prev.bookmarkedExperienceIds],
+        };
+        syncProfileNow(next);
+        return next;
+      });
+    },
+    [syncProfileNow],
+  );
 
   const markIdeaRevisited = useCallback(
     (label: string) => {
@@ -583,110 +841,183 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             xp: quest.questXp + quest.bonusEarned,
             kind: 'quest',
           });
+          if (remoteUserId) {
+            syncProfileNow(draft);
+            for (const a of quest.newActivities) void insertRemoteActivity(remoteUserId, a);
+          }
         }
         return draft;
       });
     },
-    [awardQuestIfNew, queueCelebration],
+    [awardQuestIfNew, queueCelebration, remoteUserId, syncProfileNow],
   );
 
-  const addExperience = useCallback((experience: UniverseExperience) => {
-    setPersisted((prev) => ({
-      ...prev,
-      uploadedItems: [experience, ...prev.uploadedItems],
-      activityLog: [
-        { id: `act-${Date.now()}-upload`, label: `Created “${experience.title}”`, xp: 0, timestamp: 'Just now' },
-        ...prev.activityLog,
-      ].slice(0, 14),
-    }));
-  }, []);
+  const upsertExperience = useCallback(
+    (experience: UniverseExperience) => {
+      setPersisted((prev) => {
+        const exists = prev.uploadedItems.some((item) => item.id === experience.id);
+        const nextItems = exists
+          ? prev.uploadedItems.map((item) => (item.id === experience.id ? experience : item))
+          : [experience, ...prev.uploadedItems];
+        const shouldLog = !exists && (experience.jobStatus ?? 'ready') === 'ready';
+        const addedAct: ActivityEntry | null = shouldLog
+          ? { id: `act-${Date.now()}-upload`, label: `Created “${experience.title}”`, xp: 0, timestamp: 'Just now' }
+          : null;
+        const next: PersistedLearningState = {
+          ...prev,
+          uploadedItems: nextItems,
+          activityLog: addedAct ? [addedAct, ...prev.activityLog].slice(0, 14) : prev.activityLog,
+        };
+        if (remoteUserId) {
+          void upsertRemoteLesson(remoteUserId, experience, prev.records[experience.id]);
+          if (addedAct) void insertRemoteActivity(remoteUserId, addedAct);
+        }
+        return next;
+      });
+    },
+    [remoteUserId],
+  );
 
-  const deleteUploadedExperience = useCallback((experienceId: string) => {
-    void deleteAudioForExperience(experienceId);
-    setPersisted((prev) => {
-      const target = prev.uploadedItems.find((item) => item.id === experienceId);
-      const takeawayIds = new Set((target?.takeaways ?? []).map((t) => t.id));
-      const { [experienceId]: _rec, ...restRecords } = prev.records;
-      const { [experienceId]: _notes, ...restNotes } = prev.notesByExperience;
-      const flashcardPrefix = `fc-${experienceId}-`;
-      const restFlashcards: Record<string, FlashcardProgress> = {};
-      for (const [k, v] of Object.entries(prev.flashcards)) {
-        if (!k.startsWith(flashcardPrefix)) restFlashcards[k] = v;
+  const addExperience = upsertExperience;
+
+  const setLessonAudioPath = useCallback(
+    (experienceId: string, language: SupportedLanguage, path: string) => {
+      setPersisted((prev) => {
+        const target = prev.uploadedItems.find((i) => i.id === experienceId);
+        if (!target) return prev;
+        const updated: UniverseExperience = {
+          ...target,
+          audioPaths: { ...(target.audioPaths ?? {}), [language]: path },
+        };
+        if (remoteUserId) {
+          void upsertRemoteLesson(remoteUserId, updated, prev.records[experienceId]);
+        }
+        return {
+          ...prev,
+          uploadedItems: prev.uploadedItems.map((i) => (i.id === experienceId ? updated : i)),
+        };
+      });
+    },
+    [remoteUserId],
+  );
+
+  const deleteUploadedExperience = useCallback(
+    (experienceId: string) => {
+      void deleteAudioForExperience(experienceId);
+      const target = persistedRef.current.uploadedItems.find((item) => item.id === experienceId);
+      if (remoteUserId) {
+        void deleteRemoteLesson(remoteUserId, target, experienceId);
       }
-      return {
-        ...prev,
-        uploadedItems: prev.uploadedItems.filter((item) => item.id !== experienceId),
-        records: restRecords,
-        notesByExperience: restNotes,
-        flashcards: restFlashcards,
-        bookmarkedExperienceIds: prev.bookmarkedExperienceIds.filter((id) => id !== experienceId),
-        savedTakeawayIds: prev.savedTakeawayIds.filter((id) => !takeawayIds.has(id)),
-        rewardedTakeawayIds: prev.rewardedTakeawayIds.filter((id) => !takeawayIds.has(id)),
+      setPersisted((prev) => {
+        const takeawayIds = new Set((target?.takeaways ?? []).map((t) => t.id));
+        const { [experienceId]: _rec, ...restRecords } = prev.records;
+        const { [experienceId]: _notes, ...restNotes } = prev.notesByExperience;
+        const flashcardPrefix = `fc-${experienceId}-`;
+        const restFlashcards: Record<string, FlashcardProgress> = {};
+        for (const [k, v] of Object.entries(prev.flashcards)) {
+          if (!k.startsWith(flashcardPrefix)) restFlashcards[k] = v;
+        }
+        const next: PersistedLearningState = {
+          ...prev,
+          uploadedItems: prev.uploadedItems.filter((item) => item.id !== experienceId),
+          records: restRecords,
+          notesByExperience: restNotes,
+          flashcards: restFlashcards,
+          bookmarkedExperienceIds: prev.bookmarkedExperienceIds.filter((id) => id !== experienceId),
+          savedTakeawayIds: prev.savedTakeawayIds.filter((id) => !takeawayIds.has(id)),
+          rewardedTakeawayIds: prev.rewardedTakeawayIds.filter((id) => !takeawayIds.has(id)),
+        };
+        syncProfileNow(next);
+        return next;
+      });
+    },
+    [remoteUserId, syncProfileNow],
+  );
+
+  const setTranscript = useCallback(
+    (experienceId: string, language: SupportedLanguage, text: string) => {
+      setPersisted((prev) => {
+        const target = prev.uploadedItems.find((i) => i.id === experienceId);
+        if (!target) return prev;
+        const updated: UniverseExperience = {
+          ...target,
+          transcripts: { ...target.transcripts, [language]: text },
+        };
+        if (remoteUserId) {
+          void upsertRemoteLesson(remoteUserId, updated, prev.records[experienceId]);
+        }
+        return {
+          ...prev,
+          uploadedItems: prev.uploadedItems.map((item) => (item.id === experienceId ? updated : item)),
+        };
+      });
+    },
+    [remoteUserId],
+  );
+
+  const addNote = useCallback(
+    (experienceId: string, text: string, timestampSeconds?: number) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      const note: LessonNote = {
+        id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        text: trimmed,
+        createdAt: new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        timestampSeconds,
       };
-    });
-  }, []);
+      if (remoteUserId) void upsertRemoteNote(remoteUserId, experienceId, note);
+      setPersisted((prev) => ({
+        ...prev,
+        notesByExperience: {
+          ...prev.notesByExperience,
+          [experienceId]: [note, ...(prev.notesByExperience[experienceId] ?? [])],
+        },
+      }));
+    },
+    [remoteUserId],
+  );
 
-  const setTranscript = useCallback((experienceId: string, language: SupportedLanguage, text: string) => {
-    setPersisted((prev) => ({
-      ...prev,
-      uploadedItems: prev.uploadedItems.map((item) =>
-        item.id === experienceId ? { ...item, transcripts: { ...item.transcripts, [language]: text } } : item,
-      ),
-    }));
-  }, []);
+  const updateNote = useCallback(
+    (experienceId: string, noteId: string, text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      const editedLabel = new Date().toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      setPersisted((prev) => {
+        const nextNotes = (prev.notesByExperience[experienceId] ?? []).map((n) =>
+          n.id === noteId ? { ...n, text: trimmed, updatedAt: editedLabel } : n,
+        );
+        const updated = nextNotes.find((n) => n.id === noteId);
+        if (remoteUserId && updated) void upsertRemoteNote(remoteUserId, experienceId, updated);
+        return {
+          ...prev,
+          notesByExperience: {
+            ...prev.notesByExperience,
+            [experienceId]: nextNotes,
+          },
+        };
+      });
+    },
+    [remoteUserId],
+  );
 
-  const addNote = useCallback((experienceId: string, text: string, timestampSeconds?: number) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    const note: LessonNote = {
-      id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      text: trimmed,
-      createdAt: new Date().toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
-      timestampSeconds,
-    };
-    setPersisted((prev) => ({
-      ...prev,
-      notesByExperience: {
-        ...prev.notesByExperience,
-        [experienceId]: [note, ...(prev.notesByExperience[experienceId] ?? [])],
-      },
-    }));
-  }, []);
-
-  const updateNote = useCallback((experienceId: string, noteId: string, text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    setPersisted((prev) => ({
-      ...prev,
-      notesByExperience: {
-        ...prev.notesByExperience,
-        [experienceId]: (prev.notesByExperience[experienceId] ?? []).map((n) =>
-          n.id === noteId
-            ? {
-                ...n,
-                text: trimmed,
-                updatedAt: new Date().toLocaleString(undefined, {
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                }),
-              }
-            : n,
-        ),
-      },
-    }));
-  }, []);
-
-  const deleteNote = useCallback((experienceId: string, noteId: string) => {
-    setPersisted((prev) => ({
-      ...prev,
-      notesByExperience: {
-        ...prev.notesByExperience,
-        [experienceId]: (prev.notesByExperience[experienceId] ?? []).filter((n) => n.id !== noteId),
-      },
-    }));
-  }, []);
+  const deleteNote = useCallback(
+    (experienceId: string, noteId: string) => {
+      if (remoteUserId) void deleteRemoteNote(remoteUserId, noteId);
+      setPersisted((prev) => ({
+        ...prev,
+        notesByExperience: {
+          ...prev.notesByExperience,
+          [experienceId]: (prev.notesByExperience[experienceId] ?? []).filter((n) => n.id !== noteId),
+        },
+      }));
+    },
+    [remoteUserId],
+  );
 
   const reviewCard = useCallback(
     (cardId: string, remembered: boolean) => {
@@ -699,34 +1030,40 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             [cardId]: nextProgress,
           },
         };
+        let newActs: ActivityEntry[] = [];
         if (remembered) {
-          awardQuestIfNew(draft, 'quest-revisit');
+          newActs = awardQuestIfNew(draft, 'quest-revisit').newActivities;
+        }
+        if (remoteUserId) {
+          void upsertRemoteFlashcard(remoteUserId, cardId, extractLessonIdFromCardId(cardId), nextProgress);
+          if (remembered) {
+            syncProfileNow(draft);
+            for (const a of newActs) void insertRemoteActivity(remoteUserId, a);
+          }
         }
         return draft;
       });
     },
-    [awardQuestIfNew],
+    [awardQuestIfNew, remoteUserId, syncProfileNow],
   );
 
   const unlockPublishedAchievement = useCallback(
     (title: string) => {
       setPersisted((prev) => {
         const already = prev.unlockedAchievementIds.includes('first-published');
+        const act: ActivityEntry = {
+          id: `act-${Date.now()}-pub`,
+          label: `Published “${title}”`,
+          xp: already ? 0 : 30,
+          timestamp: 'Just now',
+        };
         const next: PersistedLearningState = {
           ...prev,
           xp: already ? prev.xp : prev.xp + 30,
           unlockedAchievementIds: already
             ? prev.unlockedAchievementIds
             : [...prev.unlockedAchievementIds, 'first-published'],
-          activityLog: [
-            {
-              id: `act-${Date.now()}-pub`,
-              label: `Published “${title}”`,
-              xp: already ? 0 : 30,
-              timestamp: 'Just now',
-            },
-            ...prev.activityLog,
-          ].slice(0, 14),
+          activityLog: [act, ...prev.activityLog].slice(0, 14),
         };
         if (!already) {
           queueCelebration({
@@ -737,13 +1074,33 @@ export function LearningProvider({ children }: { children: ReactNode }) {
             kind: 'achievement',
           });
         }
+        if (remoteUserId) {
+          syncProfileNow(next);
+          void insertRemoteActivity(remoteUserId, act);
+        }
         return next;
       });
     },
-    [queueCelebration],
+    [queueCelebration, remoteUserId, syncProfileNow],
   );
 
   const deleteAllMyData = useCallback(() => {
+    const prevItems = persistedRef.current.uploadedItems;
+    if (remoteUserId) {
+      for (const item of prevItems) {
+        void deleteRemoteLesson(remoteUserId, item, item.id);
+      }
+      void upsertRemoteProfileStats(remoteUserId, {
+        xp: 0,
+        dailyStats: {},
+        sampleRecords: {},
+        languagesExplored: [],
+        unlockedAchievementIds: [],
+        savedTakeawayIds: [],
+        rewardedTakeawayIds: [],
+        bookmarkedExperienceIds: [],
+      });
+    }
     const fresh = buildInitialState();
     setPersisted(fresh);
     void clearAllAudio();
@@ -752,7 +1109,7 @@ export function LearningProvider({ children }: { children: ReactNode }) {
     } catch {
       // ignore
     }
-  }, []);
+  }, [remoteUserId]);
 
   const todayKey = toLocalDateKey();
   const todayStat = persisted.dailyStats[todayKey];
@@ -794,6 +1151,11 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         levelInfo,
         weeklyTotalMinutes,
         completedCount,
+        remoteSyncLoading,
+        localImportCount: pendingLocalLessons.length,
+        importingLocal,
+        importLocalLessons,
+        dismissLocalImport,
         markLanguageExplored,
         recordListeningSeconds,
         updateExperienceProgress,
@@ -803,6 +1165,8 @@ export function LearningProvider({ children }: { children: ReactNode }) {
         toggleBookmarkExperience,
         markIdeaRevisited,
         addExperience,
+        upsertExperience,
+        setLessonAudioPath,
         deleteUploadedExperience,
         setTranscript,
         addNote,

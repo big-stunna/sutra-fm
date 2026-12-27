@@ -97,6 +97,12 @@ export function LandingPage() {
                   >
                     See how it works
                   </Button>
+                  <Link
+                    to="/dashboard"
+                    className="text-sm font-medium text-[var(--accent-primary)] hover:underline px-2 py-2"
+                  >
+                    Try without an account
+                  </Link>
                 </motion.div>
 
                 <motion.p

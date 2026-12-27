@@ -6,8 +6,8 @@ import {defineConfig, loadEnv} from 'vite';
 import {handle} from './server/app.js';
 
 export default defineConfig(({mode}) => {
-  // Server-only secrets: copied into process.env, never exposed to the browser bundle.
-  const env = loadEnv(mode, process.cwd(), 'SARVAM_');
+  // Server-only secrets and optional Supabase config copied into process.env for server middleware.
+  const env = loadEnv(mode, process.cwd(), ['SARVAM_', 'SUPABASE_', 'VITE_SUPABASE_']);
   Object.assign(process.env, env);
   return {
     plugins: [

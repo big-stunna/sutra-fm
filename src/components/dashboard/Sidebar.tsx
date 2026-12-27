@@ -10,6 +10,7 @@ import {
   Home,
   Layers,
   LineChart,
+  LogIn,
   LogOut,
   Network,
   PanelLeftClose,
@@ -92,7 +93,7 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
-  const { user, signOutDemo } = useDemoAuth();
+  const { user, isSignedIn, isSupabaseEnabled, signOut } = useDemoAuth();
   const navigate = useNavigate();
 
   const handleSelect = (tab: UniverseTab) => {
@@ -100,8 +101,8 @@ export function Sidebar({
     onCloseMobile();
   };
 
-  const handleSignOut = () => {
-    signOutDemo();
+  const handleSignOut = async () => {
+    await signOut();
     navigate('/');
   };
 
@@ -255,20 +256,38 @@ export function Sidebar({
               {!isNarrow && (
                 <div className="min-w-0">
                   <p className="text-[13px] font-medium text-[var(--text-heading)] truncate">{user.name}</p>
-                  <p className="text-[11px] text-[var(--text-muted)] truncate">Learner profile</p>
+                  <p className="text-[11px] text-[var(--text-muted)] truncate">
+                    {isSupabaseEnabled && !isSignedIn
+                      ? 'Guest · Not synced'
+                      : isSupabaseEnabled && isSignedIn
+                        ? 'Synced account'
+                        : 'Learner profile'}
+                  </p>
                 </div>
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={handleSignOut}
-              title="Sign out"
-              aria-label="Sign out"
-              className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-surface-secondary)] transition-colors cursor-pointer shrink-0"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+            {isSupabaseEnabled && !isSignedIn ? (
+              <button
+                type="button"
+                onClick={() => navigate('/signin')}
+                title="Sign in to sync"
+                aria-label="Sign in"
+                className="p-2 rounded-lg text-[var(--accent-primary)] hover:bg-[var(--bg-surface-secondary)] transition-colors cursor-pointer shrink-0"
+              >
+                <LogIn className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                title="Sign out"
+                aria-label="Sign out"
+                className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-surface-secondary)] transition-colors cursor-pointer shrink-0"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
       </div>

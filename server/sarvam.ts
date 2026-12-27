@@ -7,7 +7,7 @@ const key = () => (process.env.SARVAM_API_KEY || '').trim();
 export const isLive = () => key().length > 0;
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public upstream = false) {
     super(message);
   }
 }
@@ -28,7 +28,7 @@ async function call(path: string, init: RequestInit = {}): Promise<any> {
     try {
       res = await fetch(base() + path, { ...init, headers, signal: AbortSignal.timeout(120_000) });
     } catch {
-      throw new ApiError(504, 'Could not reach Sarvam. Try again.');
+      throw new ApiError(504, 'Could not reach Sarvam. Try again.', true);
     }
     if (res.ok) return res.json();
     // 429 and 503 mean the work was not done, so retrying cannot double-charge.
@@ -38,7 +38,7 @@ async function call(path: string, init: RequestInit = {}): Promise<any> {
     }
     const body: any = await res.json().catch(() => ({}));
     const detail = String(body?.error?.message ?? body?.message ?? body?.detail ?? '').slice(0, 300);
-    throw new ApiError(res.status, friendly(res.status, detail));
+    throw new ApiError(res.status, friendly(res.status, detail), true);
   }
 }
 
@@ -242,4 +242,19 @@ export async function parseStatus(jobId: string): Promise<{ state: 'running' | '
     .join('\n\n')
     .trim();
   return { state: 'done', text };
+}
+
+export async function transcribe(
+  audio: Uint8Array,
+  filename: string,
+  contentType: string,
+  language: Language,
+): Promise<string> {
+  const form = new FormData();
+  form.append('file', new Blob([audio as BlobPart], { type: contentType || 'audio/webm' }), filename || 'answer.webm');
+  form.append('model', 'saaras:v4');
+  form.append('mode', 'transcribe');
+  form.append('language_code', LANGUAGES[language]);
+  const data = await call('/speech-to-text', { method: 'POST', body: form });
+  return typeof data?.transcript === 'string' ? data.transcript.trim() : '';
 }

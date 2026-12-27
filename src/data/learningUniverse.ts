@@ -48,6 +48,8 @@ export interface QuizQuestionItem {
   explanation: string;
 }
 
+export type LessonJobStatus = 'queued' | 'reading' | 'generating' | 'synthesizing' | 'ready' | 'failed';
+
 export interface UniverseExperience {
   id: string;
   title: string;
@@ -73,6 +75,12 @@ export interface UniverseExperience {
     linkedin: string;
     x: string;
   };
+  jobStatus?: LessonJobStatus;
+  jobError?: string;
+  jobStyle?: string;
+  sourceText?: string;
+  sourceFilePath?: string;
+  audioPaths?: Partial<Record<SupportedLanguage, string>>;
 }
 
 export interface QuestDefinition {

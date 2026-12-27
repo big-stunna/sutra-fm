@@ -1,4 +1,5 @@
 import type { SupportedLanguage } from '../data/demoExperiences';
+import { getAccessToken } from './supabase';
 
 export interface LessonResponse {
   title: string;
@@ -12,9 +13,15 @@ export interface LessonResponse {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = await getAccessToken().catch(() => null);
+  const headers = new Headers(init?.headers);
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
   let res: Response;
   try {
-    res = await fetch(`/api/${path}`, init);
+    res = await fetch(`/api/${path}`, { ...init, headers });
   } catch (e) {
     if (init?.signal?.aborted) throw e;
     throw new Error('Could not reach the server. Check your connection and try again.');
@@ -27,13 +34,27 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const post = <T,>(path: string, body: unknown, signal?: AbortSignal) =>
   request<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
 
-export const getStatus = () => request<{ live: boolean }>('status');
+export const getStatus = () => request<{ live: boolean; supabase?: boolean }>('status');
 
 export const createLesson = (text: string, language: SupportedLanguage, style: string, signal?: AbortSignal) =>
   post<LessonResponse>('lesson', { text, language, style }, signal);
 
 export const translateText = async (text: string, language: SupportedLanguage) =>
   (await post<{ text: string }>('translate', { text, language })).text;
+
+export const transcribeAnswer = async (
+  audio: Blob,
+  language: SupportedLanguage,
+  signal?: AbortSignal,
+): Promise<string> => {
+  const res = await request<{ transcript?: string }>(`transcribe?language=${encodeURIComponent(language)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': audio.type || 'audio/webm' },
+    body: audio,
+    signal,
+  });
+  return typeof res.transcript === 'string' ? res.transcript.trim() : '';
+};
 
 export async function parseScanned(file: File, language: SupportedLanguage, signal?: AbortSignal): Promise<string> {
   const { jobId } = await request<{ jobId: string }>(`parse?language=${language}`, {

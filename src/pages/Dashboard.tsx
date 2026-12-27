@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { CheckCircle2, Moon, Sun, Trash2 } from 'lucide-react';
+import { CheckCircle2, CloudUpload, Moon, Sun, Trash2, UserX } from 'lucide-react';
 import { LearningProvider, useLearning } from '../context/LearningContext';
 import { useCommunity } from '../context/CommunityContext';
 import { useDemoAuth } from '../context/DemoAuthContext';
@@ -35,10 +36,29 @@ interface DashboardProps {
 }
 
 function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
-  const { user, updatePreferredLanguage } = useDemoAuth();
+  const navigate = useNavigate();
+  const {
+    user,
+    isSignedIn,
+    isSupabaseEnabled,
+    updatePreferredLanguage,
+    updateProfile,
+    sendPasswordReset,
+    deleteAccount,
+  } = useDemoAuth();
   const { theme, setTheme } = useTheme();
   const { showToast } = useToast();
-  const { allExperiences, state, levelInfo, markLanguageExplored, deleteAllMyData } = useLearning();
+  const {
+    allExperiences,
+    state,
+    levelInfo,
+    localImportCount,
+    importingLocal,
+    importLocalLessons,
+    dismissLocalImport,
+    markLanguageExplored,
+    deleteAllMyData,
+  } = useLearning();
   const { resetCommunityDemo } = useCommunity();
 
   const [activeTab, setActiveTab] = useState<UniverseTab>(initialTab);
@@ -46,15 +66,43 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [retryExperience, setRetryExperience] = useState<UniverseExperience | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
   const [publishPrefill, setPublishPrefill] = useState<{ title: string; expId?: string }>({ title: '' });
   const [activeExperience, setActiveExperience] = useState<UniverseExperience | null>(null);
+  const [profileName, setProfileName] = useState(user.name);
+  const [savingProfile, setSavingProfile] = useState(false);
   const [settingsSaved, setSettingsSaved] = useState('');
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
+  useEffect(() => {
+    setProfileName(user.name);
+  }, [user.name]);
 
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
+
+  const openNewCreate = () => {
+    setRetryExperience(null);
+    setCreateOpen(true);
+  };
+
+  const openRetryCreate = (exp: UniverseExperience) => {
+    setRetryExperience(exp);
+    setCreateOpen(true);
+  };
+
+  const handleImportLocal = async () => {
+    try {
+      const count = await importLocalLessons();
+      showToast(`Imported ${count} local ${count === 1 ? 'lesson' : 'lessons'} into your account.`);
+    } catch {
+      showToast('Could not import local lessons right now.', 'info');
+    }
+  };
 
   const openPublish = (title = '', expId?: string) => {
     setPublishPrefill({ title, expId });
@@ -106,7 +154,7 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
       <Sidebar
         activeTab={activeTab}
         onTabChange={setActiveTab}
-        onOpenCreate={() => setCreateOpen(true)}
+        onOpenCreate={openNewCreate}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         mobileOpen={mobileMenuOpen}
@@ -123,6 +171,30 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
         />
 
         <main className="flex-1 w-full max-w-[1320px] mx-auto px-4 sm:px-8 py-7 sm:py-10">
+          {isSupabaseEnabled && isSignedIn && !user.isDemo && localImportCount > 0 && (
+            <div className="mb-7 surface-card border-[var(--accent-primary)]/45 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 soft-elevation">
+              <div className="flex items-start gap-3">
+                <CloudUpload className="w-5 h-5 text-[var(--accent-primary)] shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-semibold text-[var(--text-heading)]">
+                    Import {localImportCount} local {localImportCount === 1 ? 'lesson' : 'lessons'}?
+                  </p>
+                  <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                    You created {localImportCount === 1 ? 'a lesson' : 'lessons'} in this browser before signing in. Import {localImportCount === 1 ? 'it' : 'them'} to sync across devices.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button variant="secondary" size="sm" onClick={dismissLocalImport} disabled={importingLocal}>
+                  Skip
+                </Button>
+                <Button size="sm" onClick={() => void handleImportLocal()} disabled={importingLocal}>
+                  {importingLocal ? 'Importing…' : 'Import to account'}
+                </Button>
+              </div>
+            </div>
+          )}
+
           <AnimatePresence mode="wait">
             {activeTab === 'home' && (
               <motion.div
@@ -134,7 +206,7 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                 className="space-y-12"
               >
                 <WelcomeHero
-                  onOpenCreate={() => setCreateOpen(true)}
+                  onOpenCreate={openNewCreate}
                   onStartDailyQuest={handleScrollToQuest}
                   onOpenPublish={() => openPublish()}
                 />
@@ -150,6 +222,7 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                   }
                   experiences={continueExperiences.length > 0 ? continueExperiences : sampleExperiences}
                   onOpenExperience={setActiveExperience}
+                  onRetryExperience={openRetryCreate}
                 />
 
                 <DailyQuest
@@ -186,7 +259,8 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                 <LibraryView
                   globalSearch={searchQuery}
                   onOpenExperience={setActiveExperience}
-                  onOpenCreate={() => setCreateOpen(true)}
+                  onOpenCreate={openNewCreate}
+                  onRetryExperience={openRetryCreate}
                 />
               </motion.div>
             )}
@@ -220,7 +294,7 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
             {activeTab === 'flashcards' && (
               <motion.div key="tab-flashcards" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }}>
                 <FlashcardsView
-                  onOpenCreate={() => setCreateOpen(true)}
+                  onOpenCreate={openNewCreate}
                   onOpenExplore={() => setActiveTab('explore')}
                   onOpenExperience={setActiveExperience}
                 />
@@ -277,17 +351,86 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
               <motion.div key="tab-settings" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} className="max-w-2xl space-y-6">
                 <div>
                   <h1 className="font-editorial text-3xl sm:text-4xl font-semibold text-[var(--text-heading)]">Settings</h1>
-                  <p className="mt-1.5 text-sm text-[var(--text-muted)]">Customize appearance, default language, and local demo data.</p>
+                  <p className="mt-1.5 text-sm text-[var(--text-muted)]">
+                    {isSupabaseEnabled && isSignedIn && !user.isDemo
+                      ? 'Manage your synced profile, appearance, language, and account.'
+                      : 'Customize appearance, default language, and local browser data.'}
+                  </p>
                 </div>
+
+                {isSupabaseEnabled && !isSignedIn && (
+                  <div className="surface-secondary rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-[var(--text-heading)]">You are browsing without an account</p>
+                      <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                        Sign in or create an account to sync lessons, notes, flashcards, and audio across devices.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Link to="/signin"><Button variant="secondary" size="sm">Sign in</Button></Link>
+                      <Link to="/signup"><Button size="sm">Create account</Button></Link>
+                    </div>
+                  </div>
+                )}
 
                 <div className="surface-card rounded-3xl p-6 sm:p-7 space-y-6 soft-elevation">
                   <div className="flex items-center gap-4 pb-5 border-b border-[var(--border-hairline)]">
                     <img src={user.avatarUrl} alt={user.name} referrerPolicy="no-referrer" className="w-14 h-14 rounded-full object-cover border border-[var(--border-strong)]" />
-                    <div>
-                      <p className="text-base font-semibold text-[var(--text-heading)]">{user.name}</p>
-                      <p className="text-sm text-[var(--text-muted)]">{user.email}</p>
+                    <div className="min-w-0">
+                      <p className="text-base font-semibold text-[var(--text-heading)] truncate">{user.name}</p>
+                      <p className="text-sm text-[var(--text-muted)] truncate">{user.email}</p>
                     </div>
                   </div>
+
+                  {isSupabaseEnabled && isSignedIn && !user.isDemo && (
+                    <div className="pb-5 border-b border-[var(--border-hairline)] space-y-4">
+                      <p className="text-sm font-semibold text-[var(--text-heading)]">Profile</p>
+                      <div className="flex flex-col sm:flex-row gap-2.5">
+                        <input
+                          type="text"
+                          value={profileName}
+                          onChange={(e) => setProfileName(e.target.value)}
+                          aria-label="Full name"
+                          placeholder="Your name"
+                          className="flex-1 px-3.5 py-2 text-sm rounded-xl bg-[var(--bg-canvas)] border border-[var(--border-hairline)] text-[var(--text-main)] focus:border-[var(--accent-primary)] focus:outline-none"
+                        />
+                        <Button
+                          size="sm"
+                          disabled={savingProfile || profileName.trim().length < 2 || profileName.trim() === user.name}
+                          onClick={async () => {
+                            setSavingProfile(true);
+                            try {
+                              await updateProfile({ name: profileName.trim() });
+                              showToast('Profile name updated.');
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : 'Could not update profile.', 'info');
+                            } finally {
+                              setSavingProfile(false);
+                            }
+                          }}
+                        >
+                          {savingProfile ? 'Saving…' : 'Save name'}
+                        </Button>
+                      </div>
+                      <div className="flex items-center justify-between gap-3 pt-1">
+                        <span className="text-xs text-[var(--text-muted)]">Need a new password?</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await sendPasswordReset(user.email);
+                              showToast(`Password reset link sent to ${user.email}.`);
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : 'Could not send reset email.', 'info');
+                            }
+                          }}
+                          className="text-xs font-medium text-[var(--accent-primary)] hover:underline cursor-pointer"
+                        >
+                          Send password reset email
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Theme Appearance Selector */}
                   <div>
@@ -358,7 +501,7 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                       <div>
                         <p className="text-sm font-semibold text-[var(--text-heading)]">Delete all my data</p>
                         <p className="text-xs text-[var(--text-muted)]">
-                          Remove uploaded lessons, cached IndexedDB audio, notes, flashcards, saved ideas, XP, and community state.
+                          Remove uploaded lessons, cached audio, notes, flashcards, saved ideas, XP, and community state.
                         </p>
                       </div>
                       {!confirmDeleteAll && (
@@ -376,11 +519,11 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                     {confirmDeleteAll && (
                       <div
                         role="alertdialog"
-                        aria-label="Confirm delete all local data"
+                        aria-label="Confirm delete all learning data"
                         className="rounded-2xl surface-secondary border border-red-500/45 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
                         <p className="text-xs text-[var(--text-heading)] leading-relaxed">
-                          This permanently clears all uploaded lessons, generated audio in IndexedDB, notes, flashcards, and progress in this browser.
+                          This permanently clears your lessons, generated audio, notes, flashcards, and progress.
                         </p>
                         <div className="flex items-center gap-2 shrink-0">
                           <Button variant="secondary" size="sm" onClick={() => setConfirmDeleteAll(false)}>
@@ -392,13 +535,80 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
                               deleteAllMyData();
                               resetCommunityDemo();
                               setConfirmDeleteAll(false);
-                              showToast('All local learning data, notes, and cached audio deleted.');
+                              showToast('All learning data, notes, and cached audio deleted.');
                             }}
                             className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-red-600 text-white hover:bg-red-700 cursor-pointer whitespace-nowrap"
                           >
                             Confirm delete all
                           </button>
                         </div>
+                      </div>
+                    )}
+
+                    {isSupabaseEnabled && isSignedIn && !user.isDemo && (
+                      <div className="pt-4 border-t border-[var(--border-hairline)] space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div>
+                            <p className="text-sm font-semibold text-[var(--text-heading)]">Delete account</p>
+                            <p className="text-xs text-[var(--text-muted)]">
+                              Permanently delete your account, remote database rows, and all stored files.
+                            </p>
+                          </div>
+                          {!confirmDeleteAccount && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => setConfirmDeleteAccount(true)}
+                            >
+                              <UserX className="w-3.5 h-3.5 text-red-500" />
+                              Delete account
+                            </Button>
+                          )}
+                        </div>
+
+                        {confirmDeleteAccount && (
+                          <div
+                            role="alertdialog"
+                            aria-label="Confirm delete account"
+                            className="rounded-2xl surface-secondary border border-red-500/45 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <p className="text-xs text-[var(--text-heading)] leading-relaxed">
+                              This permanently deletes your account and all synced lessons, audio files, and uploaded documents. This cannot be undone.
+                            </p>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={deletingAccount}
+                                onClick={() => setConfirmDeleteAccount(false)}
+                              >
+                                Cancel
+                              </Button>
+                              <button
+                                type="button"
+                                disabled={deletingAccount}
+                                onClick={async () => {
+                                  setDeletingAccount(true);
+                                  try {
+                                    await deleteAccount();
+                                    resetCommunityDemo();
+                                    showToast('Account deleted.');
+                                    navigate('/');
+                                  } catch (err) {
+                                    showToast(
+                                      err instanceof Error ? err.message : 'Could not delete account.',
+                                      'info',
+                                    );
+                                    setDeletingAccount(false);
+                                  }
+                                }}
+                                className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-red-600 text-white hover:bg-red-700 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                              >
+                                {deletingAccount ? 'Deleting…' : 'Confirm delete account'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -432,7 +642,11 @@ function DashboardWorkspace({ initialTab = 'home' }: DashboardProps) {
       <CreateExperienceModal
         open={createOpen}
         defaultLanguage={user.preferredLanguage}
-        onClose={() => setCreateOpen(false)}
+        retryExperience={retryExperience}
+        onClose={() => {
+          setCreateOpen(false);
+          setRetryExperience(null);
+        }}
         onExperienceReady={(created) => setActiveExperience(created)}
       />
 

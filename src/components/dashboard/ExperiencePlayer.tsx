@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getStatus, synthesize, translateText } from '../../lib/api';
+import { getStatus, synthesize, transcribeAnswer, translateText } from '../../lib/api';
 import { loadAudio, saveAudio } from '../../lib/audioStore';
+import { matchTranscriptToOption, type QuizVoiceMatch } from '../../lib/quizVoice';
+import { downloadOriginalDocument, downloadUserAudio, uploadUserAudio } from '../../lib/sync';
 import { buildTranscriptChapters, findActiveSegmentIndex } from '../../lib/transcript';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -8,12 +10,15 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   Loader2,
+  Mic,
   Pause,
   Pencil,
   Play,
   Plus,
   Share2,
+  Square,
   Trash2,
   Volume2,
   VolumeX,
@@ -21,6 +26,7 @@ import {
 } from 'lucide-react';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../../data/demoExperiences';
 import type { UniverseExperience } from '../../data/learningUniverse';
+import { useDemoAuth } from '../../context/DemoAuthContext';
 import { useLearning } from '../../context/LearningContext';
 import { useToast } from '../../context/ToastContext';
 import { ExperienceCover } from './ExperienceCover';
@@ -38,6 +44,7 @@ function formatTime(seconds: number) {
 }
 
 export function ExperiencePlayer({ experience, onClose, onPublishExperience }: ExperiencePlayerProps) {
+  const { user, isSignedIn } = useDemoAuth();
   const {
     state,
     markLanguageExplored,
@@ -48,6 +55,7 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
     toggleSaveTakeaway,
     toggleBookmarkExperience,
     deleteUploadedExperience,
+    setLessonAudioPath,
     setTranscript,
     addNote,
     updateNote,
@@ -74,6 +82,14 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingNoteText, setEditingNoteText] = useState('');
   const [confirmDeleteNoteId, setConfirmDeleteNoteId] = useState<string | null>(null);
+
+  // Spoken quiz answer state
+  const [recordingQuestionId, setRecordingQuestionId] = useState<string | null>(null);
+  const [transcribingQuestionId, setTranscribingQuestionId] = useState<string | null>(null);
+  const [voicePending, setVoicePending] = useState<Record<string, { transcript: string } & QuizVoiceMatch>>({});
+  const [voiceError, setVoiceError] = useState<Record<string, string>>({});
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
 
   const audioRef = useRef<HTMLAudioElement>(null);
   const lastTickTimeRef = useRef<number | null>(null);
@@ -112,8 +128,19 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
     lastTickTimeRef.current = null;
     if (!audioKey) return;
     let current = true;
-    loadAudio(audioKey).then((blob) => {
-      if (current && blob) setAudioUrl(URL.createObjectURL(blob));
+    loadAudio(audioKey).then(async (blob) => {
+      if (blob) {
+        if (current) setAudioUrl(URL.createObjectURL(blob));
+        return;
+      }
+      const remotePath = (stored ?? experience)?.audioPaths?.[language];
+      if (remotePath && isSignedIn && !user.isDemo) {
+        const downloaded = await downloadUserAudio(remotePath);
+        if (downloaded) {
+          await saveAudio(audioKey, downloaded);
+          if (current) setAudioUrl(URL.createObjectURL(downloaded));
+        }
+      }
     });
     return () => {
       current = false;
@@ -146,6 +173,10 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
       }
       const blob = await synthesize(text, language);
       await saveAudio(key, blob);
+      if (isSignedIn && !user.isDemo && user.id && experience.id.startsWith('up-')) {
+        const remotePath = await uploadUserAudio(user.id, experience.id, language, blob);
+        if (remotePath) setLessonAudioPath(experience.id, language, remotePath);
+      }
       if (keyRef.current === key) setAudioUrl(URL.createObjectURL(blob));
     } catch (e) {
       if (keyRef.current === key) setAudioError(e instanceof Error ? e.message : 'Could not generate audio.');
@@ -181,8 +212,27 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
     setElapsed(el.currentTime);
   };
 
+  const stopActiveRecorder = () => {
+    try {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop();
+      }
+    } catch {
+      // ignore
+    }
+    recorderRef.current = null;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setRecordingQuestionId(null);
+  };
+
+  useEffect(() => () => stopActiveRecorder(), []);
+
   useEffect(() => {
     if (!experience) return;
+    stopActiveRecorder();
     setTab('transcript');
     setLanguage(experience.language);
     setIsPlaying(false);
@@ -195,6 +245,9 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
     setNewNoteText('');
     setEditingNoteId(null);
     setConfirmDeleteNoteId(null);
+    setVoicePending({});
+    setVoiceError({});
+    setTranscribingQuestionId(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [experience?.id]);
 
@@ -232,6 +285,111 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
   const isSavedExperience = state.bookmarkedExperienceIds.includes(experience.id);
   const score = experience.quiz.filter((q) => answers[q.id] === q.correctIndex).length;
   const allAnswered = experience.quiz.every((q) => answers[q.id] !== undefined);
+
+  const handleDownloadOriginal = async () => {
+    const path = (stored ?? experience)?.sourceFilePath;
+    if (!path) return;
+    const blob = await downloadOriginalDocument(path);
+    if (!blob) {
+      showToast('Could not download the original file.', 'info');
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = experience.sourceLabel || 'document';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleToggleVoiceQuiz = async (questionId: string, options: string[]) => {
+    if (recordingQuestionId === questionId) {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop();
+      }
+      return;
+    }
+
+    stopActiveRecorder();
+    setVoiceError((prev) => ({ ...prev, [questionId]: '' }));
+    setVoicePending((prev) => {
+      const next = { ...prev };
+      delete next[questionId];
+      return next;
+    });
+
+    if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setVoiceError((prev) => ({
+        ...prev,
+        [questionId]: 'Voice recording is not supported in this browser.',
+      }));
+      return;
+    }
+
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setVoiceError((prev) => ({
+        ...prev,
+        [questionId]: 'Microphone permission was denied.',
+      }));
+      return;
+    }
+
+    streamRef.current = stream;
+    const chunks: BlobPart[] = [];
+    const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+    const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m));
+    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    recorderRef.current = recorder;
+
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) chunks.push(e.data);
+    };
+
+    recorder.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      if (streamRef.current === stream) streamRef.current = null;
+      if (recorderRef.current === recorder) recorderRef.current = null;
+      setRecordingQuestionId((cur) => (cur === questionId ? null : cur));
+
+      const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+      if (blob.size === 0) {
+        setVoiceError((prev) => ({ ...prev, [questionId]: 'No audio was captured. Try speaking again.' }));
+        return;
+      }
+
+      setTranscribingQuestionId(questionId);
+      try {
+        const transcript = await transcribeAnswer(blob, language);
+        if (!transcript) {
+          setVoiceError((prev) => ({
+            ...prev,
+            [questionId]: 'Could not hear a clear answer. Try speaking closer to the mic.',
+          }));
+          return;
+        }
+        const match = matchTranscriptToOption(transcript, options);
+        setVoicePending((prev) => ({
+          ...prev,
+          [questionId]: { transcript, ...match },
+        }));
+      } catch (err) {
+        setVoiceError((prev) => ({
+          ...prev,
+          [questionId]: err instanceof Error ? err.message : 'Could not transcribe audio.',
+        }));
+      } finally {
+        setTranscribingQuestionId((cur) => (cur === questionId ? null : cur));
+      }
+    };
+
+    setRecordingQuestionId(questionId);
+    recorder.start();
+  };
 
   const handleCopy = async () => {
     try { await navigator.clipboard.writeText(experience.socialPosts[sharePlatform]); } catch {}
@@ -281,6 +439,18 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {(stored ?? experience).sourceFilePath && isSignedIn && !user.isDemo && (
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadOriginal()}
+                  aria-label="Download original uploaded file"
+                  title="Download original file"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 h-9 rounded-xl surface-card text-xs font-medium text-[var(--text-heading)] hover:border-[var(--accent-primary)] transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                  Original
+                </button>
+              )}
               {onPublishExperience && (
                 <button
                   type="button"
@@ -742,41 +912,150 @@ export function ExperiencePlayer({ experience, onClose, onPublishExperience }: E
               <div className="space-y-4">
                 {experience.quiz.map((q, idx) => {
                   const picked = answers[q.id];
+                  const pendingVoice = voicePending[q.id];
+                  const isRecording = recordingQuestionId === q.id;
+                  const isTranscribing = transcribingQuestionId === q.id;
+                  const qVoiceError = voiceError[q.id];
                   return (
                     <div key={q.id} className="surface-card rounded-2xl p-5">
-                      <p className="font-mono font-tabular text-xs text-[var(--accent-primary)] mb-1.5">Question 0{idx + 1}</p>
+                      <div className="flex items-center justify-between gap-3 mb-1.5">
+                        <p className="font-mono font-tabular text-xs text-[var(--accent-primary)]">Question 0{idx + 1}</p>
+                        {live === true && !quizSubmitted && picked === undefined && (
+                          <button
+                            type="button"
+                            disabled={isTranscribing}
+                            onClick={() => void handleToggleVoiceQuiz(q.id, q.options)}
+                            aria-label={
+                              isRecording
+                                ? `Stop recording answer for question ${idx + 1}`
+                                : `Speak answer for question ${idx + 1}`
+                            }
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 ${
+                              isRecording
+                                ? 'bg-red-500/15 border-red-500/50 text-red-500'
+                                : 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] text-[var(--text-heading)] hover:border-[var(--accent-primary)]'
+                            }`}
+                          >
+                            {isTranscribing ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : isRecording ? (
+                              <Square className="w-3 h-3 fill-current" />
+                            ) : (
+                              <Mic className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                            )}
+                            <span>{isTranscribing ? 'Transcribing…' : isRecording ? 'Stop' : 'Speak answer'}</span>
+                          </button>
+                        )}
+                      </div>
                       <p className="text-[15px] font-medium text-[var(--text-heading)] mb-3">{q.question}</p>
                       <div className="space-y-2">
                         {q.options.map((opt, optIdx) => {
                           const selected = picked === optIdx;
                           const isCorrect = optIdx === q.correctIndex;
+                          const voiceSuggested = pendingVoice?.matchedIndex === optIdx && picked === undefined;
                           let cls = 'bg-[var(--bg-canvas)] border-[var(--border-hairline)] text-[var(--text-main)]';
                           if (quizSubmitted || picked !== undefined) {
                             if (selected && isCorrect) cls = 'bg-[var(--accent-success)]/12 border-[var(--accent-success)] text-[var(--text-main)]';
                             else if (selected && !isCorrect) cls = 'bg-[var(--bg-surface-secondary)] border-[var(--accent-primary)] text-[var(--text-main)]';
                             else if (quizSubmitted && isCorrect) cls = 'bg-[var(--accent-success)]/12 border-[var(--accent-success)]/60 text-[var(--text-main)]';
+                          } else if (voiceSuggested) {
+                            cls = 'bg-[var(--bg-surface-secondary)] border-[var(--accent-primary)] text-[var(--text-main)]';
                           }
                           return (
-                            <button key={opt} type="button" onClick={() => !quizSubmitted && picked === undefined && setAnswers((prev) => ({ ...prev, [q.id]: optIdx }))} className={`w-full text-left px-4 py-2.5 rounded-xl border text-sm flex items-start justify-between gap-3 cursor-pointer ${cls}`}>
-                              <span>{opt}</span>
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => {
+                                if (!quizSubmitted && picked === undefined) {
+                                  setAnswers((prev) => ({ ...prev, [q.id]: optIdx }));
+                                  setVoicePending((prev) => {
+                                    const next = { ...prev };
+                                    delete next[q.id];
+                                    return next;
+                                  });
+                                }
+                              }}
+                              className={`w-full text-left px-4 py-2.5 rounded-xl border text-sm flex items-start justify-between gap-3 cursor-pointer ${cls}`}
+                            >
+                              <span>
+                                <span className="font-mono text-xs text-[var(--text-muted)] mr-2">
+                                  {String.fromCharCode(65 + optIdx)}.
+                                </span>
+                                {opt}
+                              </span>
                               {quizSubmitted && isCorrect && <Check className="w-4 h-4 text-[var(--accent-success)] shrink-0 mt-0.5" />}
                             </button>
                           );
                         })}
                       </div>
+
+                      {qVoiceError && (
+                        <p role="alert" className="mt-3 text-xs text-red-500">
+                          {qVoiceError}
+                        </p>
+                      )}
+
+                      {pendingVoice && picked === undefined && !quizSubmitted && (
+                        <div className="mt-3 p-3.5 rounded-xl surface-secondary border border-[var(--border-strong)] space-y-2.5">
+                          <p className="text-xs text-[var(--text-muted)]">
+                            Heard: <span className="font-medium text-[var(--text-heading)]">“{pendingVoice.transcript}”</span>
+                          </p>
+                          {pendingVoice.matchedIndex !== null ? (
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs font-medium text-[var(--text-heading)]">
+                                Matched option {String.fromCharCode(65 + pendingVoice.matchedIndex)}: “{q.options[pendingVoice.matchedIndex]}”
+                              </p>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setVoicePending((prev) => {
+                                      const next = { ...prev };
+                                      delete next[q.id];
+                                      return next;
+                                    })
+                                  }
+                                  className="px-2.5 py-1 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-heading)] cursor-pointer"
+                                >
+                                  Dismiss
+                                </button>
+                                <Button
+                                  size="sm"
+                                  onClick={() => {
+                                    const chosen = pendingVoice.matchedIndex!;
+                                    setAnswers((prev) => ({ ...prev, [q.id]: chosen }));
+                                    setVoicePending((prev) => {
+                                      const next = { ...prev };
+                                      delete next[q.id];
+                                      return next;
+                                    });
+                                  }}
+                                >
+                                  Confirm answer
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <p className="text-xs text-[var(--text-muted)]">
+                              Could not match that cleanly to an option. Tap an option above or press Speak answer again.
+                            </p>
+                          )}
+                        </div>
+                      )}
+
                       {(quizSubmitted || picked !== undefined) && <p className="mt-3 text-xs text-[var(--text-muted)] leading-relaxed">{q.explanation}</p>}
                     </div>
                   );
                 })}
                 {!quizSubmitted ? (
                   <div className="flex items-center justify-between gap-3 pt-2">
-                    <span className="text-xs text-[var(--text-muted)]">{Object.keys(answers).length} / 3 answered</span>
-                    <Button disabled={!allAnswered} onClick={() => { setQuizSubmitted(true); completeQuiz(experience.id, score); }}>Submit quiz (+15 XP)</Button>
+                    <span className="text-xs text-[var(--text-muted)]">{Object.keys(answers).length} / {experience.quiz.length} answered</span>
+                    <Button disabled={!allAnswered} onClick={() => { setQuizSubmitted(true); completeQuiz(experience.id, score, answers); }}>Submit quiz (+15 XP)</Button>
                   </div>
                 ) : (
                   <div className="surface-card border-[var(--accent-success)]/50 rounded-2xl p-6 text-center">
                     <CheckCircle2 className="w-8 h-8 text-[var(--accent-success)] mx-auto mb-2" />
-                    <h3 className="font-editorial text-2xl font-semibold text-[var(--text-heading)]">You scored {score} out of 3</h3>
+                    <h3 className="font-editorial text-2xl font-semibold text-[var(--text-heading)]">You scored {score} out of {experience.quiz.length}</h3>
                     <p className="text-sm text-[var(--text-muted)] mt-1">Progress and eligible XP are recorded in your learning profile.</p>
                   </div>
                 )}

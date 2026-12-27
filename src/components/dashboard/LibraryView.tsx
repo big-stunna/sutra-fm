@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, Grid, List, Plus, Trash2 } from 'lucide-react';
+import { ArrowRight, Grid, List, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useLearning } from '../../context/LearningContext';
 import { useToast } from '../../context/ToastContext';
 import type { UniverseExperience } from '../../data/learningUniverse';
@@ -12,11 +12,12 @@ interface LibraryViewProps {
   globalSearch: string;
   onOpenExperience: (exp: UniverseExperience) => void;
   onOpenCreate: () => void;
+  onRetryExperience?: (exp: UniverseExperience) => void;
 }
 
 type LibraryFilter = 'all' | 'uploaded' | 'saved' | 'takeaways';
 
-export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: LibraryViewProps) {
+export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate, onRetryExperience }: LibraryViewProps) {
   const { allExperiences, state, deleteUploadedExperience } = useLearning();
   const { showToast } = useToast();
   const [filter, setFilter] = useState<LibraryFilter>('all');
@@ -156,14 +157,27 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: Li
           {items.map((exp) => {
             const pct = state.records[exp.id]?.progress ?? 0;
             const isUploaded = exp.id.startsWith('up-');
+            const isFailed = exp.jobStatus === 'failed';
+            const isInJob = exp.jobStatus && exp.jobStatus !== 'ready' && exp.jobStatus !== 'failed';
+            const openOrRetry = () => (isFailed && onRetryExperience ? onRetryExperience(exp) : onOpenExperience(exp));
             return (
               <article key={exp.id} className="surface-card hover:border-[var(--border-strong)] rounded-2xl p-5 flex flex-col justify-between soft-elevation">
-                <button type="button" onClick={() => onOpenExperience(exp)} className="w-full text-left cursor-pointer group">
+                <button type="button" onClick={openOrRetry} className="w-full text-left cursor-pointer group">
                   <ExperienceCover experience={exp} className="w-full h-32 rounded-xl mb-4" />
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-muted)] mb-1">
                     {!isUploaded && (
                       <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--border-strong)] text-[10px] font-semibold text-[var(--text-heading)]">
                         Sample
+                      </span>
+                    )}
+                    {isFailed && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-red-500/15 border border-red-500/40 text-[10px] font-semibold text-red-500">
+                        Failed
+                      </span>
+                    )}
+                    {isInJob && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--accent-primary)]/40 text-[10px] font-semibold text-[var(--accent-primary)] capitalize">
+                        {exp.jobStatus}
                       </span>
                     )}
                     <span className="text-[var(--accent-primary)] font-medium">{exp.contentType}</span>
@@ -173,9 +187,14 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: Li
                     <span className="font-mono font-tabular">{exp.durationLabel}</span>
                   </div>
                   <h3 className="font-editorial text-lg font-semibold text-[var(--text-heading)] group-hover:text-[var(--accent-primary)] transition-colors line-clamp-2">{exp.title}</h3>
+                  {isFailed && exp.jobError && (
+                    <p className="mt-1 text-xs text-red-500 line-clamp-2">{exp.jobError}</p>
+                  )}
                 </button>
                 <div className="mt-4 pt-3 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs">
-                  <span className="font-mono font-tabular text-[var(--text-muted)]">{pct}% complete</span>
+                  <span className="font-mono font-tabular text-[var(--text-muted)]">
+                    {isFailed ? 'Ready to retry' : `${pct}% complete`}
+                  </span>
                   <div className="flex items-center gap-3">
                     {isUploaded && (
                       <button
@@ -187,10 +206,17 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: Li
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     )}
-                    <button type="button" onClick={() => onOpenExperience(exp)} className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] cursor-pointer">
-                      Open
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                    {isFailed && onRetryExperience ? (
+                      <button type="button" onClick={() => onRetryExperience(exp)} className="inline-flex items-center gap-1 font-semibold text-[var(--accent-primary)] cursor-pointer">
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Retry
+                      </button>
+                    ) : (
+                      <button type="button" onClick={() => onOpenExperience(exp)} className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] cursor-pointer">
+                        Open
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </article>
@@ -202,6 +228,7 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: Li
           {items.map((exp) => {
             const pct = state.records[exp.id]?.progress ?? 0;
             const isUploaded = exp.id.startsWith('up-');
+            const isFailed = exp.jobStatus === 'failed';
             return (
               <div key={exp.id} className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-[var(--bg-surface-secondary)]/55 transition-colors">
                 <div className="flex items-center gap-4 min-w-0">
@@ -211,6 +238,11 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: Li
                       {!isUploaded && (
                         <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--border-strong)] text-[10px] font-semibold text-[var(--text-heading)] shrink-0">
                           Sample
+                        </span>
+                      )}
+                      {isFailed && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-red-500/15 border border-red-500/40 text-[10px] font-semibold text-red-500 shrink-0">
+                          Failed
                         </span>
                       )}
                       <h3 className="font-editorial text-base font-semibold text-[var(--text-heading)] truncate">{exp.title}</h3>
@@ -232,9 +264,16 @@ export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: Li
                       <Trash2 className="w-4 h-4" />
                     </button>
                   )}
-                  <button type="button" onClick={() => onOpenExperience(exp)} className="text-xs font-semibold text-[var(--accent-primary)] cursor-pointer whitespace-nowrap">
-                    Open session
-                  </button>
+                  {isFailed && onRetryExperience ? (
+                    <button type="button" onClick={() => onRetryExperience(exp)} className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-primary)] cursor-pointer whitespace-nowrap">
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Retry
+                    </button>
+                  ) : (
+                    <button type="button" onClick={() => onOpenExperience(exp)} className="text-xs font-semibold text-[var(--accent-primary)] cursor-pointer whitespace-nowrap">
+                      Open session
+                    </button>
+                  )}
                 </div>
               </div>
             );

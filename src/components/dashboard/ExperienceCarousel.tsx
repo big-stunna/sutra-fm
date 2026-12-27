@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
 import type { UniverseExperience } from '../../data/learningUniverse';
 import { useLearning } from '../../context/LearningContext';
 import { ExperienceCover } from './ExperienceCover';
@@ -10,6 +10,7 @@ interface ExperienceCarouselProps {
   subtitle?: string;
   experiences: UniverseExperience[];
   onOpenExperience: (exp: UniverseExperience) => void;
+  onRetryExperience?: (exp: UniverseExperience) => void;
 }
 
 export function ExperienceCarousel({
@@ -17,6 +18,7 @@ export function ExperienceCarousel({
   subtitle,
   experiences,
   onOpenExperience,
+  onRetryExperience,
 }: ExperienceCarouselProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { state } = useLearning();
@@ -67,6 +69,8 @@ export function ExperienceCarousel({
           const progress = rec?.progress ?? 0;
           const completed = rec?.completed ?? false;
           const isUploaded = exp.id.startsWith('up-');
+          const isFailed = exp.jobStatus === 'failed';
+          const openOrRetry = () => (isFailed && onRetryExperience ? onRetryExperience(exp) : onOpenExperience(exp));
 
           return (
             <motion.article
@@ -81,7 +85,7 @@ export function ExperienceCarousel({
               <div>
                 <button
                   type="button"
-                  onClick={() => onOpenExperience(exp)}
+                  onClick={openOrRetry}
                   className="w-full text-left cursor-pointer block group"
                 >
                   <div className="overflow-hidden rounded-xl mb-4">
@@ -94,6 +98,11 @@ export function ExperienceCarousel({
                     {!isUploaded && (
                       <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface-secondary)] border border-[var(--border-strong)] text-[10px] font-semibold text-[var(--text-heading)]">
                         Sample
+                      </span>
+                    )}
+                    {isFailed && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-red-500/15 border border-red-500/40 text-[10px] font-semibold text-red-500">
+                        Failed
                       </span>
                     )}
                     <span className="font-medium text-[var(--accent-primary)]">{exp.contentType}</span>
@@ -130,11 +139,11 @@ export function ExperienceCarousel({
                 </div>
                 <button
                   type="button"
-                  onClick={() => onOpenExperience(exp)}
+                  onClick={openOrRetry}
                   className="w-full inline-flex items-center justify-between text-xs font-semibold text-[var(--accent-primary)] hover:opacity-85 cursor-pointer"
                 >
-                  <span>{completed ? 'Revisit session' : progress > 0 ? 'Continue listening' : 'Start listening'}</span>
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{isFailed ? 'Retry lesson' : completed ? 'Revisit session' : progress > 0 ? 'Continue listening' : 'Start listening'}</span>
+                  {isFailed ? <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" /> : <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />}
                 </button>
               </div>
             </motion.article>
