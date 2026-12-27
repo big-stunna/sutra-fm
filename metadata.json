@@ -1,0 +1,6 @@
+{
+  "name": "Sutra.fm",
+  "description": "Turn books, PDFs, chapters, and study notes into concise two-minute interactive audio learning experiences in Indian languages.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

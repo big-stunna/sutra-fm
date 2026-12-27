@@ -1,0 +1,249 @@
+import { motion } from 'framer-motion';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  Award,
+  BookMarked,
+  Compass,
+  HelpCircle,
+  Home,
+  LineChart,
+  LogOut,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Settings,
+  X,
+} from 'lucide-react';
+import { BrandMark } from '../BrandMark';
+import { useDemoAuth } from '../../context/DemoAuthContext';
+
+export type UniverseTab =
+  | 'home'
+  | 'explore'
+  | 'library'
+  | 'learning'
+  | 'achievements'
+  | 'settings'
+  | 'help';
+
+interface SidebarProps {
+  activeTab: UniverseTab;
+  onTabChange: (tab: UniverseTab) => void;
+  onOpenCreate: () => void;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+}
+
+const PRIMARY_NAV: { id: UniverseTab; label: string; icon: typeof Home }[] = [
+  { id: 'home', label: 'Home', icon: Home },
+  { id: 'explore', label: 'Explore', icon: Compass },
+  { id: 'library', label: 'My Library', icon: BookMarked },
+  { id: 'learning', label: 'My Learning', icon: LineChart },
+  { id: 'achievements', label: 'Achievements', icon: Award },
+];
+
+export function Sidebar({
+  activeTab,
+  onTabChange,
+  onOpenCreate,
+  collapsed,
+  onToggleCollapse,
+  mobileOpen,
+  onCloseMobile,
+}: SidebarProps) {
+  const { user, signOutDemo } = useDemoAuth();
+  const navigate = useNavigate();
+
+  const handleSelect = (tab: UniverseTab) => {
+    onTabChange(tab);
+    onCloseMobile();
+  };
+
+  const handleSignOut = () => {
+    signOutDemo();
+    navigate('/');
+  };
+
+  const renderContent = (isMobileDrawer = false) => {
+    const isNarrow = collapsed && !isMobileDrawer;
+
+    return (
+      <div className="h-full flex flex-col bg-[var(--bg-surface)] border-r border-[var(--border-hairline)] theme-smooth">
+        <div className={`h-[68px] flex items-center border-b border-[var(--border-hairline)] shrink-0 ${isNarrow ? 'justify-center px-3' : 'justify-between px-5'}`}>
+          <Link to="/" aria-label="Sutra.fm home" className="shrink-0">
+            <BrandMark compact={isNarrow} />
+          </Link>
+
+          {!isMobileDrawer ? (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title={isNarrow ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-label={isNarrow ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="hidden lg:inline-flex items-center justify-center w-8 h-8 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-surface-secondary)] transition-colors cursor-pointer"
+            >
+              {isNarrow ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Close navigation menu"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-surface-secondary)] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
+        </div>
+
+        <div className={`px-3 pt-5 pb-3 ${isNarrow ? 'flex justify-center' : ''}`}>
+          <motion.button
+            type="button"
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.98 }}
+            onClick={() => {
+              onCloseMobile();
+              onOpenCreate();
+            }}
+            title="Create Experience"
+            aria-label="Create Experience"
+            className={`bg-[var(--accent-primary)] hover:opacity-95 text-white dark:text-[#0B1220] font-medium text-sm rounded-xl transition-opacity cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap ${
+              isNarrow ? 'w-11 h-11 p-0' : 'w-full py-2.5 px-4'
+            }`}
+          >
+            <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {!isNarrow && <span>Create Experience</span>}
+          </motion.button>
+        </div>
+
+        <nav className="flex-1 px-3 py-2 space-y-1 overflow-y-auto" aria-label="Workspace">
+          {PRIMARY_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelect(item.id)}
+                title={isNarrow ? item.label : undefined}
+                aria-current={active ? 'page' : undefined}
+                className={`relative w-full flex items-center rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  isNarrow ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2.5'
+                } ${
+                  active
+                    ? 'text-[var(--accent-primary)]'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-secondary)] hover:text-[var(--text-heading)]'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId={isMobileDrawer ? 'mobile-sidebar-active' : 'desktop-sidebar-active'}
+                    className="absolute inset-0 bg-[var(--bg-surface-secondary)] rounded-xl"
+                    transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                  />
+                )}
+                {active && !isNarrow && (
+                  <span className="relative z-10 w-1 h-4 rounded-full bg-[var(--accent-primary)] -ml-1 mr-0.5 shrink-0" />
+                )}
+                <Icon className="relative z-10 w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+                {!isNarrow && <span className="relative z-10">{item.label}</span>}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="px-3 py-3 border-t border-[var(--border-hairline)] space-y-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleSelect('settings')}
+            className={`w-full flex items-center rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+              isNarrow ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+            } ${
+              activeTab === 'settings'
+                ? 'bg-[var(--bg-surface-secondary)] text-[var(--accent-primary)]'
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-secondary)] hover:text-[var(--text-heading)]'
+            }`}
+          >
+            <Settings className="w-[17px] h-[17px] shrink-0" />
+            {!isNarrow && <span>Settings</span>}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelect('help')}
+            className={`w-full flex items-center rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+              isNarrow ? 'justify-center p-2.5' : 'gap-3 px-3.5 py-2'
+            } ${
+              activeTab === 'help'
+                ? 'bg-[var(--bg-surface-secondary)] text-[var(--accent-primary)]'
+                : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-secondary)] hover:text-[var(--text-heading)]'
+            }`}
+          >
+            <HelpCircle className="w-[17px] h-[17px] shrink-0" />
+            {!isNarrow && <span>Help</span>}
+          </button>
+
+          <div className={`pt-2 mt-2 border-t border-[var(--border-hairline)] flex items-center ${isNarrow ? 'flex-col gap-2' : 'justify-between gap-2 px-1.5'}`}>
+            <button
+              type="button"
+              onClick={() => handleSelect('settings')}
+              className={`flex items-center gap-2.5 min-w-0 text-left cursor-pointer rounded-lg p-1 hover:bg-[var(--bg-surface-secondary)] ${isNarrow ? 'justify-center' : 'flex-1'}`}
+            >
+              <img
+                src={user.avatarUrl}
+                alt={user.name}
+                referrerPolicy="no-referrer"
+                className="w-8 h-8 rounded-full object-cover border border-[var(--border-strong)] shrink-0"
+              />
+              {!isNarrow && (
+                <div className="min-w-0">
+                  <p className="text-[13px] font-medium text-[var(--text-heading)] truncate">{user.name}</p>
+                  <p className="text-[11px] text-[var(--text-muted)] truncate">Demo profile</p>
+                </div>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              title="Sign out"
+              aria-label="Sign out"
+              className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-surface-secondary)] transition-colors cursor-pointer shrink-0"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <motion.aside
+        animate={{ width: collapsed ? 76 : 246 }}
+        transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+        className="hidden lg:block sticky top-0 h-screen shrink-0 z-30"
+      >
+        {renderContent(false)}
+      </motion.aside>
+
+      {mobileOpen && (
+        <div className="lg:hidden fixed inset-0 z-50 flex">
+          <div onClick={onCloseMobile} className="fixed inset-0 bg-black/40 backdrop-blur-[2px]" />
+          <motion.aside
+            initial={{ x: -280 }}
+            animate={{ x: 0 }}
+            exit={{ x: -280 }}
+            transition={{ duration: 0.24 }}
+            className="relative w-[272px] max-w-[85vw] h-full z-10 soft-elevation-lg"
+          >
+            {renderContent(true)}
+          </motion.aside>
+        </div>
+      )}
+    </>
+  );
+}

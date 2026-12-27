@@ -1,0 +1,161 @@
+import { useMemo, useState } from 'react';
+import { motion } from 'framer-motion';
+import { ArrowRight, Grid, List, Plus } from 'lucide-react';
+import { useLearning } from '../../context/LearningContext';
+import type { UniverseExperience } from '../../data/learningUniverse';
+import { ExperienceCover } from './ExperienceCover';
+import { KnowledgeCollection } from './KnowledgeCollection';
+import { Button } from '../Button';
+
+interface LibraryViewProps {
+  globalSearch: string;
+  onOpenExperience: (exp: UniverseExperience) => void;
+  onOpenCreate: () => void;
+}
+
+type LibraryFilter = 'all' | 'uploaded' | 'saved' | 'takeaways';
+
+export function LibraryView({ globalSearch, onOpenExperience, onOpenCreate }: LibraryViewProps) {
+  const { allExperiences, state } = useLearning();
+  const [filter, setFilter] = useState<LibraryFilter>('all');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [sortBy, setSortBy] = useState<'recent' | 'title' | 'duration'>('recent');
+
+  const items = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    let list = [...allExperiences];
+    if (filter === 'uploaded') list = list.filter((e) => e.id.startsWith('up-'));
+    else if (filter === 'saved') list = list.filter((e) => state.bookmarkedExperienceIds.includes(e.id));
+    if (q) {
+      list = list.filter(
+        (e) =>
+          e.title.toLowerCase().includes(q) ||
+          e.contentType.toLowerCase().includes(q) ||
+          e.category.toLowerCase().includes(q)
+      );
+    }
+    if (sortBy === 'title') list.sort((a, b) => a.title.localeCompare(b.title));
+    if (sortBy === 'duration') list.sort((a, b) => a.durationSeconds - b.durationSeconds);
+    return list;
+  }, [allExperiences, filter, globalSearch, sortBy, state.bookmarkedExperienceIds]);
+
+  return (
+    <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-medium text-[var(--accent-primary)] mb-1.5">Your collection</p>
+          <h1 className="font-editorial text-3xl sm:text-4xl font-semibold text-[var(--text-heading)]">My Library</h1>
+          <p className="mt-1.5 text-sm text-[var(--text-muted)]">Organize uploaded documents, saved audio sessions, and takeaways.</p>
+        </div>
+        <Button onClick={onOpenCreate} size="sm">
+          <Plus className="w-4 h-4" />
+          Upload document
+        </Button>
+      </div>
+
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 p-1 surface-card rounded-xl w-fit">
+          {[
+            { id: 'all', label: 'All content' },
+            { id: 'uploaded', label: `Uploaded (${state.uploadedItems.length})` },
+            { id: 'saved', label: `Saved (${state.bookmarkedExperienceIds.length})` },
+            { id: 'takeaways', label: `Takeaways (${state.savedTakeawayIds.length})` },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setFilter(tab.id as LibraryFilter)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                filter === tab.id ? 'bg-[var(--bg-surface-secondary)] text-[var(--text-heading)]' : 'text-[var(--text-muted)]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {filter !== 'takeaways' && (
+          <div className="flex items-center gap-2">
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              aria-label="Sort library"
+              className="text-xs font-medium text-[var(--text-heading)] surface-card rounded-xl px-3 py-2 cursor-pointer"
+            >
+              <option value="recent">Sort: Recent</option>
+              <option value="title">Sort: Title A–Z</option>
+              <option value="duration">Sort: Shortest first</option>
+            </select>
+
+            <div className="inline-flex items-center p-1 surface-card rounded-xl">
+              <button type="button" onClick={() => setViewMode('grid')} aria-label="Grid view" className={`p-1.5 rounded-lg cursor-pointer ${viewMode === 'grid' ? 'bg-[var(--bg-surface-secondary)] text-[var(--accent-primary)]' : 'text-[var(--text-muted)]'}`}>
+                <Grid className="w-4 h-4" />
+              </button>
+              <button type="button" onClick={() => setViewMode('list')} aria-label="List view" className={`p-1.5 rounded-lg cursor-pointer ${viewMode === 'list' ? 'bg-[var(--bg-surface-secondary)] text-[var(--accent-primary)]' : 'text-[var(--text-muted)]'}`}>
+                <List className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {filter === 'takeaways' ? (
+        <KnowledgeCollection onRevisit={onOpenExperience} />
+      ) : items.length === 0 ? (
+        <div className="surface-card rounded-2xl p-12 text-center">
+          <p className="font-editorial text-xl text-[var(--text-heading)]">Nothing here yet</p>
+          <Button onClick={onOpenCreate} size="sm" className="mt-5">Create Experience</Button>
+        </div>
+      ) : viewMode === 'grid' ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {items.map((exp) => {
+            const pct = state.records[exp.id]?.progress ?? exp.initialProgress;
+            return (
+              <article key={exp.id} className="surface-card hover:border-[var(--border-strong)] rounded-2xl p-5 flex flex-col justify-between soft-elevation">
+                <button type="button" onClick={() => onOpenExperience(exp)} className="w-full text-left cursor-pointer group">
+                  <ExperienceCover experience={exp} className="w-full h-32 rounded-xl mb-4" />
+                  <p className="text-[11px] text-[var(--text-muted)] mb-1">
+                    <span className="text-[var(--accent-primary)] font-medium">{exp.contentType}</span> · {exp.language} · <span className="font-mono font-tabular">{exp.durationLabel}</span>
+                  </p>
+                  <h3 className="font-editorial text-lg font-semibold text-[var(--text-heading)] group-hover:text-[var(--accent-primary)] transition-colors line-clamp-2">{exp.title}</h3>
+                </button>
+                <div className="mt-4 pt-3 border-t border-[var(--border-hairline)] flex items-center justify-between text-xs">
+                  <span className="font-mono font-tabular text-[var(--text-muted)]">{pct}% complete</span>
+                  <button type="button" onClick={() => onOpenExperience(exp)} className="inline-flex items-center gap-1 font-medium text-[var(--accent-primary)] cursor-pointer">
+                    Open
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="surface-card rounded-2xl divide-y divide-[var(--border-hairline)] soft-elevation">
+          {items.map((exp) => {
+            const pct = state.records[exp.id]?.progress ?? exp.initialProgress;
+            return (
+              <div key={exp.id} className="p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-[var(--bg-surface-secondary)]/55 transition-colors">
+                <div className="flex items-center gap-4 min-w-0">
+                  <ExperienceCover experience={exp} className="w-14 h-14 rounded-xl shrink-0" />
+                  <div className="min-w-0">
+                    <h3 className="font-editorial text-base font-semibold text-[var(--text-heading)] truncate">{exp.title}</h3>
+                    <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                      {exp.contentType} · {exp.category} · {exp.language} · <span className="font-mono font-tabular">{exp.durationLabel}</span>
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-5 shrink-0">
+                  <span className="font-mono font-tabular text-xs font-medium text-[var(--text-heading)]">{pct}%</span>
+                  <button type="button" onClick={() => onOpenExperience(exp)} className="text-xs font-semibold text-[var(--accent-primary)] cursor-pointer whitespace-nowrap">
+                    Open session
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </motion.div>
+  );
+}
